@@ -766,6 +766,14 @@ function Trends({ product, searchQuery, onSearchChange }) {
     };
   }, [product?.id, range]);
 
+  const cleanSnippet = (text) =>
+    String(text || '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[#*_`>]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 140);
+
   const combinedTopics = useMemo(() => {
     const list = [...trends];
     if (live?.search_mentions?.length) {
@@ -775,7 +783,7 @@ function Trends({ product, searchQuery, onSearchChange }) {
           id: `tavily-trend-${item.url || item.title}`,
           title: item.title || item.url,
           topic: item.title || item.url,
-          what_it_is: item.content || 'Tavily industry trend research',
+          what_it_is: cleanSnippet(item.content) || 'Tavily industry trend research',
           source: 'Tavily Web Research',
           source_url: item.url || '',
           observation_date: item.published_date ? String(item.published_date).slice(0, 10) : '',
@@ -791,7 +799,7 @@ function Trends({ product, searchQuery, onSearchChange }) {
           id: `tavily-news-${item.url || item.title}`,
           title: item.title || item.url,
           topic: item.title || item.url,
-          what_it_is: item.content || 'Tavily recent news',
+          what_it_is: cleanSnippet(item.content) || 'Tavily recent news',
           source: 'Tavily News',
           source_url: item.url || '',
           observation_date: item.published_date ? String(item.published_date).slice(0, 10) : '',
@@ -932,22 +940,24 @@ function Trends({ product, searchQuery, onSearchChange }) {
         source_url: live.source_url,
       });
     }
-    if (live?.rising_queries?.length) {
-      const rq = live.rising_queries[0];
-      items.push({
-        id: 'live-rising',
-        title: `Rising: ${rq.query}`,
-        suggested_action: `Fast-growing search query (${rq.value || 'rising'}). Consider featuring it in your next post.`,
-        source_url: rq.link || live.source_url,
-      });
+    if (live?.search_mentions?.length) {
+      for (const item of live.search_mentions.slice(0, 2)) {
+        if (items.length >= 3) break;
+        items.push({
+          id: `live-mention-${item.url || item.title}`,
+          title: item.title || 'Tavily Web Signal',
+          suggested_action: cleanSnippet(item.content) || 'Live web research signal from Tavily.',
+          source_url: item.url,
+        });
+      }
     }
-    if (live?.trending_now?.length) {
-      const tn = live.trending_now[0];
+    if (live?.news_items?.length && items.length < 3) {
+      const n = live.news_items[0];
       items.push({
-        id: 'live-tn',
-        title: `Trending Now: ${tn.query}`,
-        suggested_action: `Estimated volume ${tn.search_volume ?? 'N/A'} (+${tn.percentage_increase ?? 0}%).`,
-        source_url: live.source_url,
+        id: 'live-news',
+        title: n.title || 'Recent Industry News',
+        suggested_action: cleanSnippet(n.content) || 'Recent news signal from Tavily.',
+        source_url: n.url,
       });
     }
     return items.slice(0, 3);
@@ -1018,7 +1028,7 @@ function Trends({ product, searchQuery, onSearchChange }) {
           }
           detail={
             live?.search_mentions?.length
-              ? `Live Google results (${live.geo || 'Global'})`
+              ? `Tavily web results (${live.geo || 'Global'})`
               : 'No verified mention feed'
           }
         />
@@ -1153,7 +1163,15 @@ function Trends({ product, searchQuery, onSearchChange }) {
                     <div className="topic-left">
                       <span className="rank-badge">{idx + 1}</span>
                       <div className="topic-text">
-                        <b>{title}</b>
+                        <b>
+                          {item.source_url ? (
+                            <a href={item.source_url} target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'none' }}>
+                              {title}
+                            </a>
+                          ) : (
+                            title
+                          )}
+                        </b>
                         <small>{subtitle}</small>
                       </div>
                     </div>
