@@ -1,0 +1,394 @@
+"""Hindsight Cloud memory service with server-side bank registry."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+_ENV_LOADED = False
+_SCOPE_RE = re.compile(r"^business-(\d+)(?:-product-(\d+))?$")
+
+
+def _load_env_file() -> None:
+    global _ENV_LOADED
+    if _ENV_LOADED:
+        return
+    _ENV_LOADED = True
+    env_path = Path(__file__).resolve().parents[1] / ".env"
+    if not env_path.is_file():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def _db_path() -> Path:
+    return Path(os.getenv("MARKETMIND_DB", Path(__file__).with_name("marketmind.db")))
+
+
+class HindsightError(RuntimeError):
+    def __init__(self, message: str, status_code: int = 502, code: str = "hindsight_error") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+def _classify_error(exc: Exception) -> HindsightError:
+    if isinstance(exc, HindsightError):
+        return exc
+    msg = str(exc)
+    lower = msg.lower()
+    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
+    if status in {401, 403} or "unauthorized" in lower or "invalid api key" in lower or "forbidden" in lower:
+        return HindsightError("Hindsight Cloud authentication failed", status_code=401, code="hindsight_auth_error")
+    if status == 402 or "insufficient" in lower or "credit" in lower or "quota" in lower or "payment required" in lower:
+        return HindsightError("Hindsight Cloud insufficient credits", status_code=402, code="hindsight_insufficient_credits")
+    if status == 429 or "rate limit" in lower or "too many requests" in lower:
+        return HindsightError("Hindsight Cloud rate limit exceeded", status_code=429, code="hindsight_rate_limit")
+    if "timeout" in lower or "timed out" in lower:
+        return HindsightError("Hindsight Cloud request timed out", status_code=504, code="hindsight_timeout")
+    return HindsightError(f"Hindsight Cloud request failed: {exc.__class__.__name__}", status_code=503, code="hindsight_unavailable")
+
+
+class Memory:
+    def __init__(self) -> None:
+        _load_env_file()
+        self.url = os.getenv("HINDSIGHT_API_URL", "https://api.hindsight.ai").rstrip("/")
+        self.api_key = os.getenv("HINDSIGHT_API_KEY", "").strip()
+        self.mode_setting = os.getenv("HINDSIGHT_MODE", "cloud").strip().lower()
+        self.bank_prefix = os.getenv("HINDSIGHT_BANK_PREFIX", "marketmind").strip() or "marketmind"
+        self.mode = "cloud"
+        self._client: Any = None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hindsight-cloud")
+        self._provisioned_banks: set[str] = set()
+        self._health_cache: tuple[float, dict[str, Any]] | None = None
+
+    def validate_config(self) -> None:
+        if self.mode_setting != "cloud":
+            raise HindsightError("HINDSIGHT_MODE must be 'cloud'", status_code=500, code="hindsight_invalid_mode")
+        if not self.url.startswith("https://"):
+            raise HindsightError("HINDSIGHT_API_URL must use https:// for Hindsight Cloud", status_code=500, code="hindsight_invalid_url")
+        if not self.api_key:
+            raise HindsightError("HINDSIGHT_API_KEY is not configured", status_code=503, code="hindsight_not_configured")
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        self.validate_config()
+        from hindsight_client import Hindsight
+
+        self._client = Hindsight(base_url=self.url, api_key=self.api_key, timeout=15.0)
+        return self._client
+
+    def _call_sdk(self, fn: Any) -> Any:
+        self.validate_config()
+        # If tests injected a mock client directly, call it directly.
+        if self._client is not None and type(self._client).__name__ != "Hindsight":
+            return fn(self._client)
+
+        def invoke() -> Any:
+            client = self._get_client()
+            return fn(client)
+
+        # Always run Hindsight SDK on the single dedicated worker thread so its
+        # internal aiohttp session/loop never crosses threads.
+        return self._executor.submit(invoke).result(timeout=20.0)
+
+    def close(self) -> None:
+        if self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if callable(close_fn):
+                try:
+                    self._executor.submit(close_fn).result(timeout=3.0)
+                except Exception:
+                    pass
+            self._client = None
+
+    def _ensure_registry(self) -> None:
+        path = _db_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path, timeout=10) as db:
+            db.execute("PRAGMA busy_timeout=10000")
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS memory_banks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL DEFAULT 'default',
+                    business_id INTEGER NOT NULL,
+                    product_id INTEGER,
+                    bank_id TEXT NOT NULL UNIQUE,
+                    mission TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    last_verified_at TEXT
+                )
+                """
+            )
+
+    def _validate_ownership(self, business_id: int, product_id: int | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        from .db import get_business
+        from .scope import ensure_product
+
+        business = get_business(business_id)
+        if not business:
+            raise HindsightError("Business not found", status_code=404, code="business_not_found")
+        product = None
+        if product_id is not None:
+            product = ensure_product(business_id, product_id)
+            if not product:
+                raise HindsightError("Product not found for business", status_code=403, code="unauthorized_product_bank")
+        return business, product
+
+    def _canonical_bank_id(self, user_id: str, business_id: int, product_id: int | None) -> str:
+        safe_user = re.sub(r"[^a-z0-9-]+", "-", user_id.lower()).strip("-") or "default"
+        if product_id is not None:
+            return f"{self.bank_prefix}-u-{safe_user}-b-{business_id}-p-{product_id}"
+        return f"{self.bank_prefix}-u-{safe_user}-b-{business_id}"
+
+    def _parse_scope(self, scope_or_bank: str) -> tuple[int, int | None]:
+        match = _SCOPE_RE.match((scope_or_bank or "").strip())
+        if not match:
+            raise HindsightError("Arbitrary memory bank IDs are not permitted", status_code=403, code="unauthorized_bank")
+        business_id = int(match.group(1))
+        product_id = int(match.group(2)) if match.group(2) else None
+        return business_id, product_id
+
+    def resolve_bank(
+        self,
+        business_id: int,
+        product_id: int | None = None,
+        user_id: str = "default",
+    ) -> dict[str, Any]:
+        business, product = self._validate_ownership(business_id, product_id)
+        self._ensure_registry()
+        path = _db_path()
+        with sqlite3.connect(path, timeout=10) as db:
+            db.row_factory = sqlite3.Row
+            if product_id is None:
+                row = db.execute(
+                    "SELECT * FROM memory_banks WHERE user_id = ? AND business_id = ? AND product_id IS NULL",
+                    (user_id, business_id),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT * FROM memory_banks WHERE user_id = ? AND business_id = ? AND product_id = ?",
+                    (user_id, business_id, product_id),
+                ).fetchone()
+
+            if row:
+                record = dict(row)
+            else:
+                bank_id = self._canonical_bank_id(user_id, business_id, product_id)
+                scope_label = f"{business['name']} / {product['name']}" if product else business["name"]
+                mission = (
+                    f"Remember marketing profile, campaign outcomes, audience insights, and performance lessons for {scope_label}."
+                )
+                now = datetime.now(timezone.utc).isoformat()
+                db.execute(
+                    """
+                    INSERT INTO memory_banks(user_id, business_id, product_id, bank_id, mission, created_at, last_verified_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (user_id, business_id, product_id, bank_id, mission, now, None),
+                )
+                row = db.execute("SELECT * FROM memory_banks WHERE bank_id = ?", (bank_id,)).fetchone()
+                record = dict(row)
+
+        if record.get("last_verified_at"):
+            self._provisioned_banks.add(record["bank_id"])
+        self._ensure_cloud_bank(record["bank_id"], record["mission"], business, product)
+        return record
+
+    def _ensure_cloud_bank(
+        self,
+        bank_id: str,
+        mission: str,
+        business: dict[str, Any],
+        product: dict[str, Any] | None,
+    ) -> None:
+        if bank_id in self._provisioned_banks:
+            return
+        label = f"{business['name']} — {product['name']}" if product else business["name"]
+        try:
+            self._call_sdk(lambda client: client.create_bank(bank_id=bank_id, name=f"MarketMind: {label}", mission=mission))
+        except Exception as exc:
+            classified = _classify_error(exc)
+            if classified.code in {"hindsight_auth_error", "hindsight_insufficient_credits", "hindsight_rate_limit", "hindsight_timeout"}:
+                raise classified from exc
+            # Bank may already exist on Cloud; verify or continue only if not an auth/credit/rate error.
+            log.info("Hindsight bank %s create_bank note: %s", bank_id, exc.__class__.__name__)
+        self._provisioned_banks.add(bank_id)
+        with sqlite3.connect(_db_path(), timeout=10) as db:
+            db.execute(
+                "UPDATE memory_banks SET last_verified_at = ? WHERE bank_id = ?",
+                (datetime.now(timezone.utc).isoformat(), bank_id),
+            )
+
+    def list_banks(self, business_id: int | None = None, user_id: str = "default") -> list[dict[str, Any]]:
+        self._ensure_registry()
+        with sqlite3.connect(_db_path(), timeout=10) as db:
+            db.row_factory = sqlite3.Row
+            if business_id is not None:
+                rows = db.execute(
+                    "SELECT id, user_id, business_id, product_id, bank_id, mission, created_at, last_verified_at FROM memory_banks WHERE user_id = ? AND business_id = ? ORDER BY id ASC",
+                    (user_id, business_id),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT id, user_id, business_id, product_id, bank_id, mission, created_at, last_verified_at FROM memory_banks WHERE user_id = ? ORDER BY id ASC",
+                    (user_id,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def health_check(self, live: bool = True) -> dict[str, Any]:
+        import time
+
+        if not live:
+            try:
+                self.validate_config()
+                return {
+                    "provider": "hindsight-cloud",
+                    "mode": "cloud",
+                    "configured": True,
+                    "connected": True,
+                    "url": self.url,
+                }
+            except Exception as exc:
+                err = _classify_error(exc)
+                return {
+                    "provider": "hindsight-cloud",
+                    "mode": "cloud",
+                    "configured": bool(self.api_key),
+                    "connected": False,
+                    "url": self.url,
+                    "error_code": err.code,
+                    "error": str(err),
+                }
+
+        now = time.monotonic()
+        if self._health_cache and (now - self._health_cache[0]) < 60.0:
+            return self._health_cache[1]
+
+        try:
+            self._call_sdk(lambda client: client.get_version())
+            payload = {
+                "provider": "hindsight-cloud",
+                "mode": "cloud",
+                "configured": True,
+                "connected": True,
+                "url": self.url,
+            }
+            self._health_cache = (now, payload)
+            return payload
+        except Exception as exc:
+            err = _classify_error(exc)
+            return {
+                "provider": "hindsight-cloud",
+                "mode": "cloud",
+                "configured": bool(self.api_key),
+                "connected": False,
+                "url": self.url,
+                "error_code": err.code,
+                "error": str(err),
+            }
+
+    def retain_for_scope(
+        self,
+        business_id: int,
+        product_id: int | None,
+        content: str,
+        user_id: str = "default",
+        context: str | None = None,
+        tags: list[str] | None = None,
+        document_id: str | None = None,
+    ) -> dict[str, Any]:
+        record = self.resolve_bank(business_id, product_id, user_id=user_id)
+        try:
+            self._call_sdk(
+                lambda client: client.retain(
+                    bank_id=record["bank_id"],
+                    content=content,
+                    context=context,
+                    tags=tags,
+                    document_id=document_id,
+                )
+            )
+            return {"mode": "cloud", "bank_id": record["bank_id"], "stored": True}
+        except Exception as exc:
+            raise _classify_error(exc) from exc
+
+    def recall_for_scope(
+        self,
+        business_id: int,
+        product_id: int | None,
+        query: str,
+        user_id: str = "default",
+        budget: str = "mid",
+    ) -> dict[str, Any]:
+        record = self.resolve_bank(business_id, product_id, user_id=user_id)
+        try:
+            result = self._call_sdk(lambda client: client.recall(bank_id=record["bank_id"], query=query, budget=budget))
+            items = getattr(result, "results", None) or []
+            return {
+                "mode": "cloud",
+                "bank_id": record["bank_id"],
+                "results": [{"text": getattr(item, "text", str(item))} for item in items],
+            }
+        except Exception as exc:
+            raise _classify_error(exc) from exc
+
+    def reflect_for_scope(
+        self,
+        business_id: int,
+        product_id: int | None,
+        query: str,
+        user_id: str = "default",
+        budget: str = "low",
+        context: str | None = None,
+    ) -> dict[str, Any]:
+        record = self.resolve_bank(business_id, product_id, user_id=user_id)
+        try:
+            result = self._call_sdk(
+                lambda client: client.reflect(
+                    bank_id=record["bank_id"],
+                    query=query,
+                    budget=budget,
+                    context=context,
+                )
+            )
+            return {
+                "mode": "cloud",
+                "bank_id": record["bank_id"],
+                "text": getattr(result, "text", "") or "",
+            }
+        except Exception as exc:
+            raise _classify_error(exc) from exc
+
+    # Compatibility wrappers enforcing server-side scope validation (no arbitrary bank IDs)
+    def retain(self, scope: str, content: str, **kwargs: Any) -> dict[str, Any]:
+        business_id, product_id = self._parse_scope(scope)
+        return self.retain_for_scope(business_id, product_id, content, **kwargs)
+
+    def recall(self, scope: str, query: str, **kwargs: Any) -> dict[str, Any]:
+        business_id, product_id = self._parse_scope(scope)
+        return self.recall_for_scope(business_id, product_id, query, **kwargs)
+
+    def reflect(self, scope: str, query: str, **kwargs: Any) -> dict[str, Any]:
+        business_id, product_id = self._parse_scope(scope)
+        return self.reflect_for_scope(business_id, product_id, query, **kwargs)
+
+
+memory = Memory()

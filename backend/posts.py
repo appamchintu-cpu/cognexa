@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+from typing import Any
+from .connectors.social import normalize, parse_csv
+from .db import connect
+from .memory import memory
+from .scope import add_product_columns, ensure_product, product_filter
+
+
+def ensure_table() -> None:
+    with connect() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL, post_type TEXT NOT NULL, topic TEXT NOT NULL, likes INTEGER NOT NULL, comments INTEGER NOT NULL, engagement INTEGER NOT NULL, date TEXT NOT NULL)")
+    add_product_columns("posts")
+
+
+def add_post(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    ensure_table()
+    product_id = data.get("product_id")
+    if product_id is not None and not ensure_product(business_id, product_id):
+        raise ValueError("Product not found")
+    values = normalize(data, business_id)
+    with connect() as db:
+        cursor = db.execute("INSERT INTO posts(business_id, post_type, topic, likes, comments, engagement, date, product_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (*values, product_id))
+        row = db.execute("SELECT * FROM posts WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    result = dict(row)
+    memory.retain(f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}", f"Logged post: {result}")
+    return result
+
+
+def list_posts(business_id: int, product_id: int | None = None) -> list[dict[str, Any]]:
+    ensure_table()
+    clause, params = product_filter(product_id)
+    with connect() as db:
+        return [dict(row) for row in db.execute(f"SELECT * FROM posts WHERE business_id = ?{clause} ORDER BY date DESC, id DESC", (business_id, *params)).fetchall()]
+
+
+def import_posts(business_id: int, content: str, product_id: int | None = None) -> int:
+    ensure_table()
+    if product_id is not None and not ensure_product(business_id, product_id):
+        raise ValueError("Product not found")
+    rows = parse_csv(content)
+    return sum(add_post(business_id, {**row, "product_id": product_id}) is not None for row in rows)
+
+
+def clear_posts(business_id: int, product_id: int | None = None) -> int:
+    ensure_table()
+    clause, params = product_filter(product_id)
+    with connect() as db:
+        cursor = db.execute(f"DELETE FROM posts WHERE business_id = ?{clause}", (business_id, *params))
+        return cursor.rowcount
