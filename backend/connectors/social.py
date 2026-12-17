@@ -5,6 +5,7 @@ import datetime
 import io
 from typing import Any
 
+OPTIONAL_INT_COLUMNS = ("shares", "reach", "impressions")
 REQUIRED_COLUMNS = ("post_type", "topic", "likes", "comments", "date")
 
 
@@ -66,13 +67,18 @@ def parse_csv(content: str) -> list[dict[str, Any]]:
         likes = _parse_non_negative_int(row.get("likes"), "likes", row_num)
         comments = _parse_non_negative_int(row.get("comments"), "comments", row_num)
 
-        rows.append({
+        item: dict[str, Any] = {
             "post_type": post_type,
             "topic": topic,
             "likes": likes,
             "comments": comments,
             "date": date_str,
-        })
+        }
+        for opt_col in OPTIONAL_INT_COLUMNS:
+            raw_opt = row.get(opt_col)
+            if raw_opt is not None and str(raw_opt).strip() != "":
+                item[opt_col] = _parse_non_negative_int(raw_opt, opt_col, row_num)
+        rows.append(item)
 
     if not rows:
         raise CSVValidationError("CSV has a header but no data rows.")

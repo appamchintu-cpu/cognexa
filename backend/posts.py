@@ -10,7 +10,17 @@ from .scope import add_product_columns, ensure_product, product_filter
 def ensure_table() -> None:
     with connect() as db:
         db.execute("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL, post_type TEXT NOT NULL, topic TEXT NOT NULL, likes INTEGER NOT NULL, comments INTEGER NOT NULL, engagement INTEGER NOT NULL, date TEXT NOT NULL)")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(posts)")}
+        for col in ("shares", "reach", "impressions"):
+            if col not in columns:
+                db.execute(f"ALTER TABLE posts ADD COLUMN {col} INTEGER")
     add_product_columns("posts")
+
+
+def _opt_int(val: Any) -> int | None:
+    if val is None or str(val).strip() == "":
+        return None
+    return max(0, int(val))
 
 
 def add_post(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
@@ -19,8 +29,14 @@ def add_post(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
     if product_id is not None and not ensure_product(business_id, product_id):
         raise ValueError("Product not found")
     values = normalize(data, business_id)
+    shares = _opt_int(data.get("shares"))
+    reach = _opt_int(data.get("reach"))
+    impressions = _opt_int(data.get("impressions"))
     with connect() as db:
-        cursor = db.execute("INSERT INTO posts(business_id, post_type, topic, likes, comments, engagement, date, product_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (*values, product_id))
+        cursor = db.execute(
+            "INSERT INTO posts(business_id, post_type, topic, likes, comments, engagement, date, product_id, shares, reach, impressions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (*values, product_id, shares, reach, impressions),
+        )
         row = db.execute("SELECT * FROM posts WHERE id = ?", (cursor.lastrowid,)).fetchone()
     result = dict(row)
     memory.retain(f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}", f"Logged post: {result}")

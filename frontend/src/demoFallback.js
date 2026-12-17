@@ -147,6 +147,47 @@ function computeAnalysis(productId) {
     }))
     .sort((a, b) => b.average_engagement - a.average_engagement);
   const sorted = [...posts].sort((a, b) => b.engagement - a.engagement);
+  const ordered = [...posts].sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
+  const time_series = ordered.map((p) => ({
+    id: p.id,
+    date: p.date,
+    label: (p.date || '').slice(-5) || p.post_type,
+    post_type: p.post_type,
+    topic: p.topic,
+    likes: p.likes,
+    comments: p.comments,
+    shares: p.shares ?? null,
+    reach: p.reach ?? null,
+    impressions: p.impressions ?? null,
+    engagement: p.engagement,
+    engagement_rate: null,
+  }));
+  const insights = by_post_type.length
+    ? [
+        {
+          id: 'format-leader',
+          title: `${by_post_type[0].name} is your highest-performing format`,
+          explanation: `Across ${count} logged post(s), ${by_post_type[0].name} posts averaged ${by_post_type[0].average_engagement} engagements vs ${avg} overall.`,
+          evidence: { top_value: by_post_type[0].average_engagement, overall_average: avg, sample_size: by_post_type[0].post_count },
+          chart_type: 'bar',
+          chart_data: by_post_type.slice(0, 5).map((item) => ({ name: item.name, value: item.average_engagement })),
+          recommended_action: `Prioritize ${by_post_type[0].name} posts for your next 2 product promotions.`,
+        },
+        ...(by_topic.length
+          ? [
+              {
+                id: 'topic-leader',
+                title: `Top-performing topic: ${by_topic[0].name}`,
+                explanation: `Posts about '${by_topic[0].name}' averaged ${by_topic[0].average_engagement} engagements across ${by_topic[0].post_count} post(s).`,
+                evidence: { top_value: by_topic[0].average_engagement, sample_size: by_topic[0].post_count },
+                chart_type: 'bar',
+                chart_data: by_topic.slice(0, 5).map((item) => ({ name: item.name.slice(0, 18), value: item.average_engagement })),
+                recommended_action: `Create a follow-up variation around '${by_topic[0].name}'.`,
+              },
+            ]
+          : []),
+      ]
+    : [];
   return {
     product_id: productId || null,
     post_count: count,
@@ -160,6 +201,16 @@ function computeAnalysis(productId) {
     summary: by_post_type[0]
       ? `${by_post_type[0].name} posts averaged ${by_post_type[0].average_engagement} engagements. Use this format for your next weekend campaign.`
       : 'Add posts to see engagement analysis.',
+    time_series,
+    metrics_availability: {
+      likes: count > 0,
+      comments: count > 0,
+      shares: posts.some((p) => p.shares != null),
+      reach: posts.some((p) => p.reach > 0),
+      impressions: posts.some((p) => p.impressions > 0),
+      engagement_rate: false,
+    },
+    insights,
     ai_report: '',
     ai_generated: false,
   };

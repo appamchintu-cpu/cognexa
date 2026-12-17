@@ -36,12 +36,30 @@ import {
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+
+const formatCompactNumber = (val) => {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0';
+  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (Math.abs(n) >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(Math.round(n * 100) / 100);
+};
+
+const formatPercent = (val) => {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0%';
+  return `${n.toFixed(1).replace(/\.0$/, '')}%`;
+};
 import './styles.css';
 import { validateCsvClient } from './csv.js';
 import { demoRequest } from './demoFallback.js';
@@ -179,6 +197,38 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
     analysis?.average_engagement ??
     (posts.length ? Math.round(posts.reduce((a, p) => a + p.engagement, 0) / posts.length) : 0);
 
+  const overviewSeries = useMemo(
+    () =>
+      [...posts]
+        .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id)
+        .slice(-8)
+        .map((post) => {
+          const vsAvg = average > 0 ? ((post.engagement - average) / average) * 100 : 0;
+          return {
+            label: `${(post.date || '').slice(-5)} · ${post.post_type}`,
+            shortLabel: (post.date || '').slice(-5) || post.post_type,
+            engagement: post.engagement,
+            likes: post.likes,
+            comments: post.comments,
+            topic: post.topic,
+            post_type: post.post_type,
+            date: post.date,
+            vsAvg,
+          };
+        }),
+    [posts, average]
+  );
+
+  const formatData = useMemo(
+    () =>
+      (analysis?.by_post_type || []).map((item) => ({
+        name: item.name,
+        average_engagement: item.average_engagement,
+        post_count: item.post_count,
+      })),
+    [analysis]
+  );
+
   return (
     <>
       <div className="page-heading">
@@ -192,8 +242,8 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
       </div>
 
       <div className="stats">
-        <Stat icon={FileText} label="Logged posts" value={posts.length || '—'} detail="Last five weeks" />
-        <Stat icon={TrendingUp} label="Average engagement" value={average || '—'} detail="Likes + comments" />
+        <Stat icon={FileText} label="Logged posts" value={posts.length ? formatCompactNumber(posts.length) : '—'} detail="Last five weeks" />
+        <Stat icon={TrendingUp} label="Average engagement" value={average ? formatCompactNumber(average) : '—'} detail="Likes + comments" />
         <Stat icon={BarChart3} label="Best format" value={analysis?.best_post_type?.name || '—'} detail="From your history" />
         <Stat icon={Database} label="Memory status" value="Connected" detail="Local fallback ready" />
       </div>
@@ -209,21 +259,42 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
             </div>
             <span className="pill">Computed locally</span>
           </div>
-          {posts.length ? (
-            <div className="mini-chart">
-              {posts
-                .slice(0, 8)
-                .reverse()
-                .map((post) => (
-                  <div className="bar-column" key={post.id}>
-                    <div
-                      className="bar"
-                      style={{ height: `${Math.max(14, Math.min(100, post.engagement))}%` }}
-                      title={`${post.topic}: ${post.engagement}`}
-                    />
-                    <small>{post.post_type}</small>
-                  </div>
-                ))}
+          {overviewSeries.length ? (
+            <div style={{ width: '100%', height: 240 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={overviewSeries} margin={{ top: 10, right: 12, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis
+                    dataKey="shortLabel"
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                    tickLine={false}
+                    interval="preserveStartEnd"
+                  />
+                  <YAxis
+                    width={44}
+                    tickFormatter={formatCompactNumber}
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload?.length) return null;
+                      const d = payload[0].payload;
+                      return (
+                        <div className="chart-tooltip">
+                          <strong>{d.topic}</strong>
+                          <div>{d.post_type} · {d.date}</div>
+                          <div>Engagement: <b>{d.engagement.toLocaleString()}</b> ({d.vsAvg >= 0 ? '+' : ''}{formatPercent(d.vsAvg)} vs avg)</div>
+                          <div>Likes: {d.likes.toLocaleString()} · Comments: {d.comments.toLocaleString()}</div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar dataKey="engagement" fill="#635BFF" radius={[6, 6, 0, 0]} maxBarSize={38} />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           ) : (
             <Empty
@@ -240,9 +311,35 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
               <span className="card-title-icon">
                 <Database size={18} />
               </span>
-              <h3>What MarketMind learned</h3>
+              <h3>Format performance &amp; memory</h3>
             </div>
           </div>
+          {formatData.length ? (
+            <div style={{ width: '100%', height: 170, marginBottom: 12 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={formatData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    width={44}
+                    tickFormatter={formatCompactNumber}
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    formatter={(value) => [Number(value).toLocaleString(), 'Avg engagement']}
+                  />
+                  <Bar dataKey="average_engagement" fill="#10B981" radius={[6, 6, 0, 0]} maxBarSize={42} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : null}
           <div className="timeline">
             <div>
               <b>Profile remembered</b>
@@ -524,7 +621,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
             <h3>Import a CSV</h3>
             <span className="pill">CSV adapter</span>
           </div>
-          <p className="muted">Columns: post_type, topic, likes, comments, date</p>
+          <p className="muted">Required: post_type, topic, likes, comments, date · Optional: shares, reach, impressions</p>
           <textarea
             aria-label="CSV posts input"
             value={csv}
@@ -596,6 +693,128 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
           )}
         </Card>
       </div>
+
+      {analysis?.time_series?.length > 0 && (() => {
+        const series = analysis.time_series;
+        const avail = analysis.metrics_availability || {
+          likes: true,
+          comments: true,
+          shares: false,
+          reach: false,
+          impressions: false,
+          engagement_rate: false,
+        };
+        const metricSpecs = [
+          { key: 'likes', title: 'Likes', kind: 'bar', color: '#635BFF', formatter: formatCompactNumber },
+          { key: 'comments', title: 'Comments', kind: 'line', color: '#0EA5E9', formatter: formatCompactNumber },
+          { key: 'shares', title: 'Shares', kind: 'bar', color: '#8B5CF6', formatter: formatCompactNumber },
+          { key: 'engagement_rate', title: 'Engagement Rate', kind: 'area', color: '#10B981', formatter: formatPercent },
+          { key: 'reach', title: 'Reach', kind: 'area', color: '#F59E0B', formatter: formatCompactNumber },
+          { key: 'impressions', title: 'Impressions', kind: 'bar', color: '#EC4899', formatter: formatCompactNumber },
+        ];
+        const supported = metricSpecs.filter((m) => avail[m.key]);
+        const unsupported = metricSpecs.filter((m) => !avail[m.key]);
+        return (
+          <>
+            <div className="analytics-charts-grid">
+              {supported.map((metric) => {
+                const data = series.filter((pt) => pt[metric.key] != null);
+                return (
+                  <Card key={metric.key}>
+                    <div className="card-heading">
+                      <h3>{metric.title}</h3>
+                      <span className="pill">{data.length} posts</span>
+                    </div>
+                    <div style={{ width: '100%', height: 210 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        {metric.kind === 'line' ? (
+                          <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                            <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
+                            <YAxis width={46} tickFormatter={metric.formatter} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                            <Tooltip formatter={(v) => [metric.formatter(v), metric.title]} />
+                            <Line type="monotone" dataKey={metric.key} stroke={metric.color} strokeWidth={2.5} dot={{ r: 3 }} />
+                          </LineChart>
+                        ) : metric.kind === 'area' ? (
+                          <AreaChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                            <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
+                            <YAxis width={46} tickFormatter={metric.formatter} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                            <Tooltip formatter={(v) => [metric.formatter(v), metric.title]} />
+                            <Area type="monotone" dataKey={metric.key} stroke={metric.color} fill={metric.color} fillOpacity={0.16} strokeWidth={2} />
+                          </AreaChart>
+                        ) : (
+                          <BarChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                            <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
+                            <YAxis width={46} tickFormatter={metric.formatter} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                            <Tooltip formatter={(v) => [metric.formatter(v), metric.title]} />
+                            <Bar dataKey={metric.key} fill={metric.color} radius={[5, 5, 0, 0]} maxBarSize={34} />
+                          </BarChart>
+                        )}
+                      </ResponsiveContainer>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+            {unsupported.length > 0 && (
+              <p className="muted" style={{ marginTop: 4, marginBottom: 18 }}>
+                Not shown (not in connected data): {unsupported.map((m) => m.title).join(', ')}. Import a CSV with optional columns (shares, reach, impressions) to unlock them.
+              </p>
+            )}
+          </>
+        );
+      })()}
+
+      {analysis?.insights?.length > 0 && (
+        <div className="analytics-insights-grid">
+          {analysis.insights.map((ins) => (
+            <Card key={ins.id}>
+              <div className="card-heading">
+                <h3>{ins.title}</h3>
+                <span className="pill">Evidence-backed</span>
+              </div>
+              <p className="insight" style={{ marginTop: 0 }}>{ins.explanation}</p>
+              {ins.evidence && (
+                <div className="evidence-row">
+                  {Object.entries(ins.evidence).map(([k, v]) => (
+                    <span className="evidence-chip" key={k}>
+                      {k.replace(/_/g, ' ')}: <b>{String(v)}</b>
+                    </span>
+                  ))}
+                </div>
+              )}
+              {ins.chart_data?.length > 0 && (
+                <div style={{ width: '100%', height: 150, marginTop: 10, marginBottom: 10 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    {ins.chart_type === 'line' ? (
+                      <LineChart data={ins.chart_data} margin={{ top: 6, right: 10, left: 0, bottom: 2 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                        <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                        <YAxis width={38} tickFormatter={formatCompactNumber} tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                        <Tooltip formatter={(v) => [Number(v).toLocaleString(), 'Value']} />
+                        <Line type="monotone" dataKey="value" stroke="#635BFF" strokeWidth={2} dot={{ r: 3 }} />
+                      </LineChart>
+                    ) : (
+                      <BarChart data={ins.chart_data} margin={{ top: 6, right: 10, left: 0, bottom: 2 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                        <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                        <YAxis width={38} tickFormatter={formatCompactNumber} tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                        <Tooltip formatter={(v) => [Number(v).toLocaleString(), 'Value']} />
+                        <Bar dataKey="value" fill="#635BFF" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                      </BarChart>
+                    )}
+                  </ResponsiveContainer>
+                </div>
+              )}
+              <div className="recommended-action">
+                <strong>Recommended action:</strong> {ins.recommended_action}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
 
       <Card>
         <div className="card-heading">
@@ -1289,6 +1508,7 @@ function Assistant({ product }) {
     { role: 'assistant', text: 'Ask what to post, what to test, or ask for live market & trend research.' },
   ]);
   const [busy, setBusy] = useState(false);
+  const [progressLabel, setProgressLabel] = useState('');
   const [research, setResearch] = useState({
     open: false,
     mode: 'agent',
@@ -1353,21 +1573,63 @@ function Assistant({ product }) {
     }
 
     setBusy(true);
+    setProgressLabel('Analyzing request...');
     try {
-      const answer = await request('/assistant', {
-        method: 'POST',
-        body: JSON.stringify({
-          business_id: 1,
-          product_id: product?.id || null,
-          message: text,
-          history: messages
-            .filter((item) => item.role !== 'system')
-            .map((item) => ({ role: item.role, content: item.text })),
-        }),
-      });
+      const payloadBody = {
+        business_id: 1,
+        product_id: product?.id || null,
+        message: text,
+        history: messages
+          .filter((item) => item.role !== 'system')
+          .map((item) => ({ role: item.role, content: item.text })),
+      };
+      let answer = null;
+      if (!IS_STATIC_PAGES) {
+        try {
+          const resp = await fetch(`${API}/assistant/stream`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payloadBody),
+          });
+          if (resp.ok && resp.body) {
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n\n');
+              buffer = lines.pop() || '';
+              for (const chunk of lines) {
+                const dataLine = chunk.split('\n').find((l) => l.startsWith('data: '));
+                if (!dataLine) continue;
+                const ev = JSON.parse(dataLine.slice(6));
+                if (ev.type === 'progress') setProgressLabel(ev.label || 'Working...');
+                else if (ev.type === 'tool_call') setProgressLabel(`${ev.api}: ${ev.query || 'searching'}...`);
+                else if (ev.type === 'done') answer = ev.data;
+                else if (ev.type === 'error') throw new Error(ev.detail || 'Stream error');
+              }
+            }
+          }
+        } catch {
+          answer = null;
+        }
+      }
+      if (!answer) {
+        answer = await request('/assistant', {
+          method: 'POST',
+          body: JSON.stringify(payloadBody),
+        });
+      }
       setMessages((items) => [
         ...items,
-        { role: 'assistant', text: answer.answer, used: answer.used || [] },
+        {
+          role: 'assistant',
+          text: answer.answer,
+          used: answer.used || [],
+          timings: answer.timings || null,
+        },
       ]);
       if ((answer.research_events || []).length > 0 || (answer.research_results || []).length > 0) {
         setResearch({
@@ -1387,6 +1649,7 @@ function Assistant({ product }) {
       ]);
     } finally {
       setBusy(false);
+      setProgressLabel('');
     }
   };
 
@@ -1420,6 +1683,9 @@ function Assistant({ product }) {
                 </div>
                 <div className="chat-message">
                   <p>{item.text}</p>
+                  {item.timings?.total_ms != null && (
+                    <span className="timing-pill">{Math.round(item.timings.total_ms)} ms</span>
+                  )}
                   {item.used?.length > 0 && (
                     <details>
                       <summary>What I used</summary>
@@ -1442,7 +1708,7 @@ function Assistant({ product }) {
                 <div className="chat-avatar">
                   <Bot size={15} />
                 </div>
-                <div className="chat-message typing">Thinking…</div>
+                <div className="chat-message typing">{progressLabel || 'Thinking…'}</div>
               </div>
             )}
           </div>

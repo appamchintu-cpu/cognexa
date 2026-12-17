@@ -1,9 +1,12 @@
+import asyncio
+import json
 import os
 import sqlite3
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from .db import DEFAULT, FIELDS, ensure_default, get_business, path, save_business
@@ -15,7 +18,7 @@ from .competitors import add_competitor, discover_competitors, discover_competit
 from .creators import discover_creators, dismiss_creator, save_creator
 from .campaigns import generate_campaign
 from .checker import check_post
-from .assistant import answer_async
+from .assistant import answer_async, clear_assistant_cache
 from .memory import HindsightError, memory
 from .connectors.social import CSVValidationError
 from .posts import add_post, clear_posts, import_posts, list_posts
@@ -398,6 +401,42 @@ async def assistant_route(request: AssistantRequest) -> dict[str, Any]:
         raise HTTPException(404, str(exc)) from exc
 
 
+@app.post("/assistant/stream")
+async def assistant_stream_route(request: AssistantRequest) -> StreamingResponse:
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def on_progress(event: dict[str, Any]) -> None:
+        await queue.put(f"data: {json.dumps(event)}\n\n")
+
+    async def runner() -> None:
+        try:
+            result = await answer_async(
+                request.business_id,
+                request.product_id,
+                request.message,
+                request.history,
+                on_progress=on_progress,
+            )
+            await queue.put(f"data: {json.dumps({'type': 'done', 'data': result})}\n\n")
+        except ValueError as exc:
+            await queue.put(f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n")
+        except Exception as exc:
+            await queue.put(f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n")
+        finally:
+            await queue.put(None)
+
+    asyncio.create_task(runner())
+
+    async def event_gen():
+        while True:
+            chunk = await queue.get()
+            if chunk is None:
+                break
+            yield chunk
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
 @app.post("/creators/discover")
 def discover_creator_list(request: AnalyzeRequest) -> dict[str, Any]:
     if not get_business(request.business_id):
@@ -477,7 +516,9 @@ def analyze(request: AnalyzeRequest) -> dict[str, Any]:
 def create_tracked_post(request: PostRequest) -> dict[str, Any]:
     if not get_business(request.business_id):
         raise HTTPException(404, "Business not found")
-    return add_post(request.business_id, request.model_dump())
+    created = add_post(request.business_id, request.model_dump())
+    clear_assistant_cache()
+    return created
 
 
 @app.get("/posts")
@@ -499,7 +540,9 @@ def remove_posts(business_id: int = 1, product_id: int | None = None) -> dict[st
         from .scope import ensure_product
         if not ensure_product(business_id, product_id):
             raise HTTPException(404, "Product not found")
-    return {"deleted": clear_posts(business_id, product_id)}
+    deleted = clear_posts(business_id, product_id)
+    clear_assistant_cache()
+    return {"deleted": deleted}
 
 
 @app.post("/posts/import-csv")
@@ -507,7 +550,9 @@ def import_csv(business_id: int = 1, product_id: int | None = None, content: str
     if not get_business(business_id):
         raise HTTPException(404, "Business not found")
     try:
-        return {"imported": import_posts(business_id, content, product_id)}
+        imported = import_posts(business_id, content, product_id)
+        clear_assistant_cache()
+        return {"imported": imported}
     except CSVValidationError as exc:
         raise HTTPException(400, str(exc)) from exc
     except ValueError as exc:

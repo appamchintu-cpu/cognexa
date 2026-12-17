@@ -68,12 +68,126 @@ def _generate_ai_report(
         return "", str(exc)
 
 
+def _build_time_series(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ordered = sorted(posts, key=lambda p: (p.get("date") or "", p.get("id") or 0))
+    series: list[dict[str, Any]] = []
+    for p in ordered:
+        likes = int(p.get("likes") or 0)
+        comments = int(p.get("comments") or 0)
+        shares = p.get("shares")
+        reach = p.get("reach")
+        impressions = p.get("impressions")
+        denom = reach if (isinstance(reach, (int, float)) and reach > 0) else (impressions if (isinstance(impressions, (int, float)) and impressions > 0) else None)
+        total_interactions = likes + comments + (int(shares) if isinstance(shares, (int, float)) else 0)
+        eng_rate = round((total_interactions / denom) * 100, 2) if denom else None
+        series.append({
+            "id": p.get("id"),
+            "date": p.get("date"),
+            "label": (p.get("date") or "")[-5:] or p.get("post_type"),
+            "post_type": p.get("post_type"),
+            "topic": p.get("topic"),
+            "likes": likes,
+            "comments": comments,
+            "shares": shares,
+            "reach": reach,
+            "impressions": impressions,
+            "engagement": int(p.get("engagement") or (likes + comments)),
+            "engagement_rate": eng_rate,
+        })
+    return series
+
+
+def _build_structured_insights(
+    posts: list[dict[str, Any]],
+    by_type: list[dict[str, Any]],
+    by_topic: list[dict[str, Any]],
+    average: float,
+    series: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not posts:
+        return []
+    insights: list[dict[str, Any]] = []
+    top_type = by_type[0]
+    type_chart = [{"name": item["name"], "value": item["average_engagement"]} for item in by_type[:5]]
+    lift_pct = round(((top_type["average_engagement"] - average) / average) * 100, 1) if average > 0 else 0.0
+    insights.append({
+        "id": "format-leader",
+        "title": f"{top_type['name'].capitalize()} is your highest-performing format",
+        "explanation": (
+            f"Across {len(posts)} logged post(s), {top_type['name']} posts averaged {top_type['average_engagement']} engagements "
+            f"compared to the overall average of {average} ({'+' if lift_pct >= 0 else ''}{lift_pct}%)."
+        ),
+        "evidence": {
+            "metric": "Average engagement",
+            "top_value": top_type["average_engagement"],
+            "overall_average": average,
+            "sample_size": top_type["post_count"],
+        },
+        "chart_type": "bar",
+        "chart_data": type_chart,
+        "recommended_action": f"Prioritize {top_type['name']} posts for your next 2 product promotions and track response.",
+    })
+
+    if len(by_topic) >= 1:
+        top_topic = by_topic[0]
+        topic_chart = [{"name": item["name"][:18], "value": item["average_engagement"]} for item in by_topic[:5]]
+        insights.append({
+            "id": "topic-leader",
+            "title": f"Top-performing topic: {top_topic['name']}",
+            "explanation": (
+                f"Posts about '{top_topic['name']}' averaged {top_topic['average_engagement']} engagements "
+                f"across {top_topic['post_count']} post(s)."
+            ),
+            "evidence": {
+                "metric": "Topic average engagement",
+                "top_value": top_topic["average_engagement"],
+                "sample_size": top_topic["post_count"],
+            },
+            "chart_type": "bar",
+            "chart_data": topic_chart,
+            "recommended_action": f"Create a follow-up variation around '{top_topic['name']}' with a clear local CTA.",
+        })
+
+    if len(series) >= 2:
+        total_likes = sum(p["likes"] for p in series)
+        total_comments = sum(p["comments"] for p in series)
+        comment_ratio = round((total_comments / total_likes) * 100, 1) if total_likes > 0 else 0.0
+        trend_chart = [{"name": p["label"], "value": p["engagement"]} for p in series[-8:]]
+        insights.append({
+            "id": "interaction-mix",
+            "title": "Engagement trend & comment depth",
+            "explanation": (
+                f"Logged posts generated {total_likes} likes and {total_comments} comments "
+                f"({comment_ratio}% comment-to-like ratio across {len(series)} posts)."
+            ),
+            "evidence": {
+                "total_likes": total_likes,
+                "total_comments": total_comments,
+                "comment_to_like_pct": comment_ratio,
+            },
+            "chart_type": "line",
+            "chart_data": trend_chart,
+            "recommended_action": "Add a direct question in captions to lift comment-to-like conversation rate.",
+        })
+    return insights
+
+
 def analyze_posts(business_id: int, product_id: int | None = None, include_ai: bool = True) -> dict[str, Any]:
     posts = list_posts(business_id, product_id)
     by_type, by_topic = _averages(posts, "post_type"), _averages(posts, "topic")
     average = round(mean([post["engagement"] for post in posts]), 2) if posts else 0
     best, worst = (max(posts, key=lambda post: post["engagement"]) if posts else None), (min(posts, key=lambda post: post["engagement"]) if posts else None)
     summary = "No posts have been logged yet. Add posts or import a CSV to start learning." if not posts else f"{by_type[0]['name']} posts averaged {by_type[0]['average_engagement']} engagements, while the {by_topic[0]['name']} topic averaged {by_topic[0]['average_engagement']}. The overall average was {average}. Use the stronger pattern in the next campaign."
+    series = _build_time_series(posts)
+    metrics_availability = {
+        "likes": bool(posts),
+        "comments": bool(posts),
+        "shares": any(p.get("shares") is not None for p in posts),
+        "reach": any(isinstance(p.get("reach"), (int, float)) and p.get("reach") > 0 for p in posts),
+        "impressions": any(isinstance(p.get("impressions"), (int, float)) and p.get("impressions") > 0 for p in posts),
+        "engagement_rate": any(s.get("engagement_rate") is not None for s in series),
+    }
+    insights = _build_structured_insights(posts, by_type, by_topic, average, series)
     result: dict[str, Any] = {
         "product_id": product_id,
         "post_count": len(posts),
@@ -85,6 +199,9 @@ def analyze_posts(business_id: int, product_id: int | None = None, include_ai: b
         "best_post_type": by_type[0] if by_type else None,
         "best_topic": by_topic[0] if by_topic else None,
         "summary": summary,
+        "time_series": series,
+        "metrics_availability": metrics_availability,
+        "insights": insights,
     }
     ai_report, ai_error = _generate_ai_report(business_id, product_id, result) if include_ai else ("", "")
     result["ai_report"] = ai_report
