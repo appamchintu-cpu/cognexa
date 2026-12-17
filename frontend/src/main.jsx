@@ -39,6 +39,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -84,6 +85,7 @@ const profileFields = [
 const primaryNav = [
   ['dashboard', 'Overview', Home],
   ['assistant', 'AI Assistant', Sparkles],
+  ['simulator', 'Customer Mind Simulator', Bot],
   ['intelligence', 'Competitors', Users],
   ['trends', 'Trends', TrendingUp],
   ['analytics', 'Social Analytics', BarChart3],
@@ -947,14 +949,216 @@ function Strategy({ post, onGenerate, profile }) {
   );
 }
 
+function normalizeTrendSeed(value, fallback = 'embroidery') {
+  const words = String(value || '').trim().split(/\s+/).filter(Boolean);
+  const last = words.at(-1)?.toLowerCase();
+  if (words.length > 1 && ['anc', 'and', 'the', 'for'].includes(last)) words.pop();
+  return words.join(' ') || fallback;
+}
+
 function Trends({ product, searchQuery, onSearchChange }) {
   const [range, setRange] = useState('30');
-  const [metric, setMetric] = useState('interest');
+  const [granularity, setGranularity] = useState('weekly');
+  const [intel, setIntel] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [topicLimit, setTopicLimit] = useState(10);
+  const [keywordLimit, setKeywordLimit] = useState(10);
+
+  const loadTrends = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await request('/trends/intelligence', {
+        method: 'POST',
+        body: JSON.stringify({
+          business_id: 1,
+          product_id: product?.id || null,
+          seed_topic: normalizeTrendSeed(searchQuery || product?.name),
+          granularity,
+          range_days: Number(range),
+          include_research: true,
+          include_topic_discovery: false,
+          include_youtube: true,
+          include_web_research: false,
+          include_ai_insights: false,
+        }),
+      });
+      setIntel(data);
+    } catch (err) {
+      setError(err?.message || 'Unable to load trend data.');
+      setIntel(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const timer = setTimeout(loadTrends, 250);
+    return () => clearTimeout(timer);
+  }, [product?.id, range, granularity, searchQuery]);
+
+  const series = useMemo(() => {
+    const rows = intel?.time_series || [];
+    const grouped = {};
+    rows.forEach((row) => {
+      const date = row.period_start || row.date;
+      const topic = row.related_topic || row.topic;
+      const value = Number(row.metric_value ?? row.value);
+      if (!date || !topic || !Number.isFinite(value)) return;
+      grouped[date] ||= { date };
+      grouped[date][topic] = value;
+    });
+    return Object.values(grouped).sort((a, b) => a.date.localeCompare(b.date));
+  }, [intel]);
+
+  const topics = intel?.related_topics_breakdown || [];
+  const keywords = intel?.related_queries || [];
+  const videos = [...(intel?.youtube?.most_viewed || []), ...(intel?.youtube?.recent_relevant || [])]
+    .filter((video, index, all) => video.video_id && all.findIndex((item) => item.video_id === video.video_id) === index)
+    .slice(0, 10);
+  const topicSeries = [...new Set(series.flatMap((row) => Object.keys(row).filter((key) => key !== 'date')))];
+  const colors = ['#635BFF', '#10B981', '#F59E0B', '#EC4899', '#0EA5E9'];
+
+  const openTopic = (name) => {
+    onSearchChange?.(name);
+  };
+
+  return (
+    <>
+      <div className="page-heading">
+        <div>
+          <span className="kicker">Trend Overview</span>
+          <h1>Search Interest & Market Signals</h1>
+          <p>Actual provider observations for {product?.name || 'the selected product'}.</p>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {['30', '90', '365', '1825'].map((days) => (
+            <button key={days} type="button" className={range === days ? 'primary' : 'quiet-button'} onClick={() => setRange(days)}>
+              {days === '30' ? 'Last 30 Days' : days === '90' ? 'Last 90 Days' : days === '365' ? 'Last 12 Months' : 'Last 5 Years'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <div className="banner warning">{error}</div>}
+
+      <Card>
+        <div className="card-heading">
+          <div>
+            <span className="kicker">Section 1</span>
+            <h2>Search Interest Graph</h2>
+            <p className="muted">Google Trends relative interest index (0–100), not search volume. Geography: {intel?.geography_scope || 'provider data pending'}.</p>
+          </div>
+          <div className="segmented-tabs">
+            {['weekly', 'monthly'].map((value) => (
+              <button key={value} type="button" className={granularity === value ? 'selected' : ''} onClick={() => setGranularity(value)}>
+                {value === 'weekly' ? 'Weekly' : 'Monthly'}
+              </button>
+            ))}
+          </div>
+        </div>
+        {loading ? <div className="loading">Loading verified search-interest observations...</div> : series.length ? (
+          <div className="trend-chart" style={{ height: 340 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={series} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" />
+                <XAxis dataKey="date" tick={{ fill: '#64748B', fontSize: 12 }} />
+                <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} tick={{ fill: '#64748B', fontSize: 12 }} />
+                <Tooltip formatter={(value) => [`${value} / 100`, 'Interest index']} labelFormatter={(label) => `Date: ${label}`} />
+                <Legend />
+                {topicSeries.slice(0, 5).map((topic, index) => (
+                  <Line key={topic} type="monotone" dataKey={topic} stroke={colors[index % colors.length]} strokeWidth={2} dot={{ r: 3 }} connectNulls={false} />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        ) : <Empty text="No verified SerpApi historical observations are available for this date range yet." />}
+      </Card>
+
+      <div className="two-col" style={{ marginTop: 18 }}>
+        <Card>
+          <div className="card-heading"><div><span className="kicker">Section 2A</span><h2>Trending Topics</h2></div>{topics.length > 10 && <button type="button" className="view-all-link" onClick={() => setTopicLimit(topicLimit > 10 ? 10 : topics.length)}>{topicLimit > 10 ? 'Show less' : 'View All'} <ArrowRight size={13} /></button>}</div>
+          {topics.length ? <div className="stack" style={{ gap: 8 }}>{topics.slice(0, topicLimit).map((item, index) => <button key={`${item.topic}-${index}`} type="button" className="quiet-button" style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left', border: '1px solid #E2E8F0', borderRadius: 8, padding: '9px 10px' }} onClick={() => openTopic(item.topic)}><span><strong>{index + 1}. </strong>{item.topic}</span><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>{item.classification && <span className="pill">{item.classification}</span>}{item.change_pct != null && <span className="pill">{item.change_pct > 0 ? '+' : ''}{item.change_pct}%</span>}</span></button>)}</div> : <Empty text="No related topics were returned by SerpApi." />}
+        </Card>
+
+        <Card>
+          <div className="card-heading"><div><span className="kicker">Section 2B</span><h2>Trending Keywords</h2></div>{keywords.length > 10 && <button type="button" className="view-all-link" onClick={() => setKeywordLimit(keywordLimit > 10 ? 10 : keywords.length)}>{keywordLimit > 10 ? 'Show less' : 'View All'} <ArrowRight size={13} /></button>}</div>
+          {keywords.length ? <div className="stack" style={{ gap: 8 }}>{keywords.slice(0, keywordLimit).map((item, index) => <button key={`${item.topic}-${index}`} type="button" className="quiet-button" style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left', border: '1px solid #E2E8F0', borderRadius: 8, padding: '9px 10px' }} onClick={() => openTopic(item.topic)}><span><strong>{index + 1}. </strong>{item.topic}</span><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>{item.classification && <span className="pill">{item.classification}</span>}{item.value != null && <span className="pill">{item.value}</span>}</span></button>)}</div> : <Empty text="No related search queries were returned by SerpApi." />}
+        </Card>
+      </div>
+
+      <Card style={{ marginTop: 18 }}>
+        <div className="card-heading"><div><span className="kicker">Section 3</span><h2>Trending YouTube Videos</h2><p className="muted">YouTube views are not Google search volume.</p></div></div>
+        {loading ? <div className="loading">Loading YouTube videos...</div> : videos.length ? <div className="video-grid">{videos.map((video) => <a key={video.video_id} href={video.url} target="_blank" rel="noreferrer" className="video-card">{video.thumbnail ? <img src={video.thumbnail} alt="" /> : <div className="video-thumb-empty">No thumbnail</div>}<div className="video-card-body"><strong>{video.title || 'Untitled video'}</strong><span>{video.channel_title || 'Unknown channel'}</span><span>{video.view_count != null ? `${formatCompactNumber(video.view_count)} views` : 'Views unavailable'} · {String(video.published_at || '').slice(0, 10) || 'Date unavailable'}</span></div></a>)}</div> : <Empty text={intel?.provider_statuses?.find((item) => item.provider === 'youtube')?.available === false ? 'YouTube Data API is unavailable. Configure YOUTUBE_API_KEY on the backend.' : 'No YouTube videos were returned for this topic.'} />}
+      </Card>
+    </>
+  );
+} 
+
+function TrendsLegacy({ product }) {
   const [trends, setTrends] = useState([]);
   const [live, setLive] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showAllTopics, setShowAllTopics] = useState(false);
   const [showAllKeywords, setShowAllKeywords] = useState(false);
+
+  // Trend Intelligence (extended Trends Overview)
+  const [seedTopic, setSeedTopic] = useState('');
+  const [granularity, setGranularity] = useState('weekly');
+  const [intel, setIntel] = useState(null);
+  const [intelLoading, setIntelLoading] = useState(false);
+  const [intelError, setIntelError] = useState('');
+  const [hiddenSeries, setHiddenSeries] = useState({});
+
+  const runIntelligence = async (topicOverride = null, granOverride = null) => {
+    const topicToRun = topicOverride !== null ? topicOverride : seedTopic;
+    const granToRun = granOverride !== null ? granOverride : granularity;
+    setIntelLoading(true);
+    setIntelError('');
+    try {
+      const res = await request('/trends/intelligence', {
+        method: 'POST',
+        body: JSON.stringify({
+          business_id: 1,
+          product_id: product?.id || null,
+          seed_topic: topicToRun,
+          granularity: granToRun,
+          range_days: Number(range) || 30,
+        }),
+      });
+      setIntel(res);
+      if (!topicToRun && res?.seed_topic) setSeedTopic(res.seed_topic);
+      setHiddenSeries({});
+    } catch (err) {
+      setIntelError(err?.message || 'Could not load Trend Intelligence.');
+    } finally {
+      setIntelLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setIntel(null);
+    setSeedTopic('');
+    runIntelligence('', granularity);
+  }, [product?.id, range]);
+
+  const intelChart = useMemo(() => {
+    const rows = intel?.time_series || [];
+    if (!rows.length) return { data: [], topics: [] };
+    const byDate = {};
+    const topicSet = new Set();
+    for (const r of rows) {
+      if (!r.period_start || typeof r.metric_value !== 'number') continue;
+      topicSet.add(r.related_topic);
+      if (!byDate[r.period_start]) byDate[r.period_start] = { date: r.period_start };
+      byDate[r.period_start][r.related_topic] = r.metric_value;
+    }
+    const data = Object.values(byDate).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    return { data, topics: Array.from(topicSet).slice(0, 6) };
+  }, [intel]);
+
+  const seriesColors = ['#635BFF', '#10B981', '#F59E0B', '#EC4899', '#0EA5E9', '#8B5CF6'];
 
   useEffect(() => {
     let mounted = true;
@@ -1494,7 +1698,316 @@ function Trends({ product, searchQuery, onSearchChange }) {
               ))}
             </div>
           ) : (
-            <Empty text="No trend keywords stored for this product yet." />
+            <Empty text="Keywords appear once live signals or stored observations are loaded." />
+          )}
+        </Card>
+      </div>
+
+      {/* Extended Trend Intelligence Section */}
+      <div className="stack" style={{ marginTop: 22 }}>
+        <Card>
+          <div className="card-heading">
+            <div>
+              <span className="kicker">Product-Aware Trend Intelligence</span>
+              <h3>Topic Discovery & Deep Analysis</h3>
+            </div>
+            {intel?.last_refreshed && (
+              <span className="muted" style={{ fontSize: '0.82rem' }}>
+                Last refreshed: {new Date(intel.last_refreshed).toLocaleString()}
+              </span>
+            )}
+          </div>
+
+          {intel?.context && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12, fontSize: '0.85rem' }}>
+              {intel.context.business_name && <span className="pill">Business: {intel.context.business_name}</span>}
+              {intel.context.product_name && <span className="pill">Product: {intel.context.product_name}</span>}
+              {intel.context.product_category && <span className="pill">Category: {intel.context.product_category}</span>}
+              {(intel.context.target_market || intel.context.business_locality) && (
+                <span className="pill">Market: {intel.context.target_market || intel.context.business_locality}</span>
+              )}
+              {intel.context.target_audience && <span className="pill">Audience: {intel.context.target_audience}</span>}
+              {intel.geography_scope && <span className="pill">Geography: {intel.geography_scope}</span>}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+            {(intel?.suggested_topics || ['Embroidery', 'Fashion', 'Bakery', 'Skincare', 'Handmade jewellery', 'Clothing', 'Food products']).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={seedTopic.toLowerCase() === t.toLowerCase() ? 'primary' : 'quiet-button'}
+                onClick={() => {
+                  setSeedTopic(t);
+                  runIntelligence(t, granularity);
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              style={{ flex: '1 1 260px' }}
+              value={seedTopic}
+              onChange={(e) => setSeedTopic(e.target.value)}
+              placeholder="Enter custom seed topic (e.g. Embroidery, Bridal Blouses)"
+            />
+            <div className="segmented-tabs">
+              {['weekly', 'monthly'].map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  className={granularity === g ? 'selected' : ''}
+                  onClick={() => {
+                    setGranularity(g);
+                    runIntelligence(seedTopic, g);
+                  }}
+                >
+                  {g === 'weekly' ? 'Weekly' : 'Monthly'}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="primary" disabled={intelLoading} onClick={() => runIntelligence(seedTopic, granularity)}>
+              <Search size={14} /> {intelLoading ? 'Analyzing...' : 'Analyze Topic'}
+            </button>
+          </div>
+
+          {intel?.subtopics?.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <span className="muted" style={{ fontSize: '0.84rem' }}>Discovered subtopics: </span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {intel.subtopics.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className="keyword-pill"
+                    onClick={() => {
+                      setSeedTopic(st);
+                      runIntelligence(st, granularity);
+                    }}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {intelError && <p style={{ color: '#b45309', marginTop: 10 }}>{intelError}</p>}
+          {intel?.provider_errors && Object.keys(intel.provider_errors).length > 0 && (
+            <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#92400e' }}>
+              {Object.entries(intel.provider_errors).map(([prov, msg]) => (
+                <div key={prov}>
+                  <strong>{prov}:</strong> {msg}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        {/* Search Interest Over Time (Multi-Series) */}
+        <Card>
+          <div className="card-heading">
+            <div>
+              <span className="kicker">Relative Search Interest Index (0–100, not absolute search volume)</span>
+              <h3>Search Interest Over Time ({granularity})</h3>
+            </div>
+          </div>
+          {intelLoading ? (
+            <div className="loading">Collecting trend intelligence...</div>
+          ) : intelChart.data.length > 0 ? (
+            <div className="trend-chart" style={{ height: 290 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={intelChart.data} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
+                  <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" />
+                  <XAxis dataKey="date" tick={{ fill: '#64748B', fontSize: 12 }} />
+                  <YAxis tick={{ fill: '#64748B', fontSize: 12 }} />
+                  <Tooltip />
+                  <Legend
+                    onClick={(e) => {
+                      if (!e?.value) return;
+                      setHiddenSeries((prev) => ({ ...prev, [e.value]: !prev[e.value] }));
+                    }}
+                  />
+                  {intelChart.topics.map((topic, idx) => (
+                    <Line
+                      key={topic}
+                      type="monotone"
+                      dataKey={topic}
+                      stroke={seriesColors[idx % seriesColors.length]}
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                      hide={Boolean(hiddenSeries[topic])}
+                    />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <Empty text="No verified Google Trends / SearchApi time-series observations available for this topic yet. Official Google Trends API alpha is not configured." />
+          )}
+        </Card>
+
+        {/* Related Trending Topics & Emerging Topics */}
+        <div className="two-col">
+          <Card>
+            <div className="card-heading">
+              <div>
+                <span className="kicker">Click any topic to analyze deeper</span>
+                <h3>Related Trending Topics</h3>
+              </div>
+            </div>
+            {intel?.related_topics?.length ? (
+              <div className="stack" style={{ gap: 8 }}>
+                {intel.related_topics.map((item, idx) => (
+                  <button
+                    key={`${item.topic}-${idx}`}
+                    type="button"
+                    className="quiet-button"
+                    style={{ justifyContent: 'space-between', width: '100%', textAlign: 'left', padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: 8 }}
+                    onClick={() => {
+                      setSeedTopic(item.topic);
+                      runIntelligence(item.topic, granularity);
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.topic}</span>
+                    <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
+                      {item.interest_index != null && <span className="pill">Idx {item.interest_index}</span>}
+                      {item.change_pct != null && <span className="pill">{item.change_pct > 0 ? `+${item.change_pct}%` : `${item.change_pct}%`}</span>}
+                      <span className="pill">{item.classification}</span>
+                      <span className="muted" style={{ fontSize: '0.78rem' }}>{item.source}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <Empty text="No related topics retrieved yet." />
+            )}
+          </Card>
+
+          <Card>
+            <div className="card-heading">
+              <div>
+                <span className="kicker">Sustained multi-period growth only</span>
+                <h3>Emerging Topics</h3>
+              </div>
+            </div>
+            {intel?.emerging_topics?.length ? (
+              <div className="stack" style={{ gap: 8 }}>
+                {intel.emerging_topics.map((em, idx) => (
+                  <div key={idx} style={{ padding: '10px 12px', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <strong>{em.topic}</strong>
+                      <span className="pill">+{em.recent_growth_pct}% ({em.confidence})</span>
+                    </div>
+                    <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.84rem' }}>
+                      {em.data_points} observations · {em.note}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty text="Insufficient multi-period relative index observations to classify emerging topics yet." />
+            )}
+          </Card>
+        </div>
+
+        {/* Popular Content & YouTube Videos */}
+        <Card>
+          <div className="card-heading">
+            <div>
+              <span className="kicker">YouTube Data API v3 (view counts are YouTube views, not Google search volume)</span>
+              <h3>Popular Content & Video Titles</h3>
+            </div>
+          </div>
+          {intel?.youtube?.most_viewed?.length || intel?.youtube?.recent_relevant?.length ? (
+            <div className="two-col">
+              <div>
+                <strong>Most-Viewed Videos</strong>
+                <div className="stack" style={{ gap: 8, marginTop: 8 }}>
+                  {(intel.youtube.most_viewed || []).map((v) => (
+                    <a key={v.video_id} href={v.url} target="_blank" rel="noreferrer" style={{ display: 'flex', gap: 10, padding: 8, border: '1px solid #e2e8f0', borderRadius: 8, textDecoration: 'none', color: 'inherit' }}>
+                      {v.thumbnail && <img src={v.thumbnail} alt="" style={{ width: 96, height: 54, objectFit: 'cover', borderRadius: 6 }} />}
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{v.title}</div>
+                        <div className="muted" style={{ fontSize: '0.8rem' }}>
+                          {v.channel_title} · {v.view_count != null ? `${formatCompactNumber(v.view_count)} views` : 'Views n/a'} · {String(v.published_at || '').slice(0, 10)}
+                        </div>
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <strong>Recently Published & Gaining Attention</strong>
+                <div className="stack" style={{ gap: 8, marginTop: 8 }}>
+                  {(intel.youtube.recent_relevant || []).map((v) => (
+                    <a key={v.video_id} href={v.url} target="_blank" rel="noreferrer" style={{ display: 'flex', gap: 10, padding: 8, border: '1px solid #e2e8f0', borderRadius: 8, textDecoration: 'none', color: 'inherit' }}>
+                      {v.thumbnail && <img src={v.thumbnail} alt="" style={{ width: 96, height: 54, objectFit: 'cover', borderRadius: 6 }} />}
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{v.title}</div>
+                        <div className="muted" style={{ fontSize: '0.8rem' }}>
+                          {v.channel_title} · {v.view_count != null ? `${formatCompactNumber(v.view_count)} views` : 'Views n/a'} · {String(v.published_at || '').slice(0, 10)}
+                        </div>
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <Empty text="YouTube Data API v3 is not configured (YOUTUBE_API_KEY missing) or returned no videos for this query." />
+          )}
+        </Card>
+
+        {/* AI Trend Insights & Business Action Recommendations */}
+        <Card>
+          <div className="card-heading">
+            <div>
+              <span className="kicker">AI-Generated Interpretation (grounded strictly in retrieved evidence)</span>
+              <h3>Trend Insights & Business Action Recommendations</h3>
+            </div>
+          </div>
+          {intel?.ai_insights?.summary && <p style={{ marginTop: 0 }}>{intel.ai_insights.summary}</p>}
+          {intel?.ai_insights?.sections && Object.keys(intel.ai_insights.sections).length > 0 && (
+            <div className="two-col" style={{ marginBottom: 14 }}>
+              {Object.entries(intel.ai_insights.sections).map(([secKey, items]) => (
+                <div key={secKey} style={{ padding: 12, border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                  <strong style={{ textTransform: 'capitalize' }}>{secKey.replace(/_/g, ' ')}</strong>
+                  <ul className="clean-list" style={{ margin: '6px 0 0', paddingLeft: 16 }}>
+                    {(items || []).map((entry, idx) => (
+                      <li key={idx} style={{ marginBottom: 6, fontSize: '0.9rem' }}>
+                        {entry.point}
+                        {entry.evidence_refs?.length > 0 && (
+                          <div className="muted" style={{ fontSize: '0.78rem' }}>
+                            Sources: {entry.evidence_refs.join(' · ')}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+          {intel?.ai_insights?.recommendations?.length > 0 ? (
+            <div className="stack" style={{ gap: 8 }}>
+              <strong>Business Action Recommendations</strong>
+              {intel.ai_insights.recommendations.map((rec, idx) => (
+                <div key={idx} style={{ padding: 12, border: '1px solid #e2e8f0', borderRadius: 8, background: '#f8fafc' }}>
+                  <strong>{rec.title}</strong>
+                  <p style={{ margin: '4px 0' }}>{rec.action}</p>
+                  <p className="muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                    Why for your business: {rec.why_for_this_business}
+                    {rec.evidence_refs?.length ? ` · Sources: ${rec.evidence_refs.join(', ')}` : ''}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Empty text="Run Topic Analysis with configured AI & research providers to generate evidence-cited recommendations." />
           )}
         </Card>
       </div>
@@ -1901,7 +2414,354 @@ function Assistant({ product }) {
   );
 }
 
-function MemoryPage({ profile, analysis }) {
+function CustomerSimulator({ profile, product }) {
+  const buildDefaults = () => ({
+    product_name: product?.name || profile?.products || '',
+    product_description: product?.description || '',
+    product_category: product?.category || profile?.category || '',
+    price: profile?.price_range || '',
+    key_features: '',
+    target_audience: product?.target_audience || profile?.audience || '',
+    target_market: product?.target_geography || profile?.location || '',
+  });
+
+  const [form, setForm] = useState(buildDefaults);
+  const [running, setRunning] = useState(false);
+  const [progressText, setProgressText] = useState('');
+  const [error, setError] = useState('');
+  const [activeSim, setActiveSim] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+
+  useEffect(() => {
+    setForm(buildDefaults());
+  }, [product?.id, profile?.name]);
+
+  const loadHistory = async () => {
+    setLoadingHistory(true);
+    try {
+      const params = new URLSearchParams({ business_id: '1' });
+      if (product?.id) params.set('product_id', String(product.id));
+      const res = await request(`/simulator/history?${params.toString()}`);
+      const items = res?.items || [];
+      setHistory(items);
+      if (items.length && !activeSim) {
+        setActiveSim(items[0]);
+      }
+    } catch (err) {
+      setError(err.message || 'Could not load simulation history.');
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    loadHistory();
+  }, [product?.id]);
+
+  const submitSimulation = async (e) => {
+    e.preventDefault();
+    setError('');
+    setRunning(true);
+    setProgressText('Simulating 5–8 distinct hypothetical customer perspectives via AI gateway...');
+    try {
+      const created = await request('/simulator/run', {
+        method: 'POST',
+        body: JSON.stringify({
+          business_id: 1,
+          product_id: product?.id || null,
+          ...form,
+        }),
+      });
+      setActiveSim(created);
+      setHistory((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+    } catch (err) {
+      setError(err.message || 'Simulation failed.');
+    } finally {
+      setRunning(false);
+      setProgressText('');
+    }
+  };
+
+  const renderBulletList = (items) => (
+    <ul className="clean-list" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+      {(items || []).map((entry, idx) => (
+        <li key={idx} style={{ marginBottom: 4 }}>
+          {entry}
+        </li>
+      ))}
+    </ul>
+  );
+
+  return (
+    <div className="stack">
+      <div className="page-heading">
+        <div>
+          <h2>Customer Mind Simulator</h2>
+          <p>
+            Test product positioning with hypothetical customer perspectives for{' '}
+            {product?.name || profile?.name || 'your product'}.
+          </p>
+        </div>
+      </div>
+
+      {error && (
+        <Card style={{ borderColor: '#f59e0b', background: '#fffbeb' }}>
+          <strong style={{ color: '#92400e' }}>{error}</strong>
+        </Card>
+      )}
+
+      <Card>
+        <div className="card-heading">
+          <div>
+            <span className="kicker">Product Input</span>
+            <h3>Describe the product to simulate</h3>
+          </div>
+          <Bot size={18} color="#635BFF" />
+        </div>
+        <form onSubmit={submitSimulation} className="stack">
+          <div className="form-grid">
+            <label className="field">
+              <span>Product name</span>
+              <input
+                required
+                value={form.product_name}
+                onChange={(e) => setForm({ ...form, product_name: e.target.value })}
+                placeholder="e.g. Custom Bridal Embroidery Blouse"
+              />
+            </label>
+            <label className="field">
+              <span>Product category</span>
+              <input
+                required
+                value={form.product_category}
+                onChange={(e) => setForm({ ...form, product_category: e.target.value })}
+                placeholder="e.g. Boutique Tailoring"
+              />
+            </label>
+            <label className="field">
+              <span>Price</span>
+              <input
+                required
+                value={form.price}
+                onChange={(e) => setForm({ ...form, price: e.target.value })}
+                placeholder="e.g. ₹2,500 - ₹4,500"
+              />
+            </label>
+            <label className="field">
+              <span>Target location or market</span>
+              <input
+                required
+                value={form.target_market}
+                onChange={(e) => setForm({ ...form, target_market: e.target.value })}
+                placeholder="e.g. Hyderabad, local boutique shoppers"
+              />
+            </label>
+          </div>
+          <label className="field">
+            <span>Target audience</span>
+            <input
+              required
+              value={form.target_audience}
+              onChange={(e) => setForm({ ...form, target_audience: e.target.value })}
+              placeholder="e.g. Brides, festive shoppers, working women"
+            />
+          </label>
+          <label className="field">
+            <span>Product description</span>
+            <textarea
+              required
+              rows={3}
+              value={form.product_description}
+              onChange={(e) => setForm({ ...form, product_description: e.target.value })}
+              placeholder="Describe what the product offers, materials, turnaround time, and value..."
+            />
+          </label>
+          <label className="field">
+            <span>Key features (comma or newline separated)</span>
+            <textarea
+              required
+              rows={2}
+              value={form.key_features}
+              onChange={(e) => setForm({ ...form, key_features: e.target.value })}
+              placeholder="e.g. Custom handwork, 48-hour fitting, silk lining, home trial"
+            />
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <button type="submit" className="primary" disabled={running}>
+              <Bot size={15} /> {running ? 'Simulating...' : 'Run Customer Simulation'}
+            </button>
+            {progressText && <span className="muted">{progressText}</span>}
+          </div>
+        </form>
+      </Card>
+
+      {activeSim && (
+        <>
+          <Card style={{ borderColor: '#c7d2fe', background: '#eef2ff' }}>
+            <span style={{ color: '#3730a3', fontSize: '0.92rem' }}>
+              {activeSim.disclaimer ||
+                'AI-generated hypothetical customer perspectives for exploratory planning only. Not real customer feedback or survey results.'}
+            </span>
+          </Card>
+
+          <Card>
+            <div className="card-heading">
+              <div>
+                <span className="kicker">
+                  {activeSim.product_category} · {activeSim.price} · {activeSim.perspectives?.length || 0} hypothetical perspectives ({activeSim.llm_model || 'AI'})
+                </span>
+                <h3>Consolidated Analysis: {activeSim.product_name}</h3>
+              </div>
+            </div>
+            <p style={{ marginTop: 0 }}>
+              <strong>Overall assessment:</strong> {activeSim.consolidated?.overall_assessment}
+            </p>
+            <div className="two-col" style={{ marginTop: 12 }}>
+              <div>
+                <strong>Potential strengths</strong>
+                {renderBulletList(activeSim.consolidated?.potential_strengths)}
+              </div>
+              <div>
+                <strong>Potential weaknesses</strong>
+                {renderBulletList(activeSim.consolidated?.potential_weaknesses)}
+              </div>
+              <div>
+                <strong>Missing features</strong>
+                {renderBulletList(activeSim.consolidated?.missing_features)}
+              </div>
+              <div>
+                <strong>Purchase barriers</strong>
+                {renderBulletList(activeSim.consolidated?.purchase_barriers)}
+              </div>
+              <div>
+                <strong>Selling points</strong>
+                {renderBulletList(activeSim.consolidated?.selling_points)}
+              </div>
+              <div>
+                <strong>Improvement recommendations</strong>
+                {renderBulletList(activeSim.consolidated?.improvement_recommendations)}
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <div className="card-heading">
+              <div>
+                <span className="kicker">Distinct buyer mentalities (not real customer interviews)</span>
+                <h3>Hypothetical Customer Perspectives</h3>
+              </div>
+            </div>
+            <div className="two-col">
+              {(activeSim.perspectives || []).map((p, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    border: '1px solid var(--border, #e2e8f0)',
+                    borderRadius: 12,
+                    padding: 14,
+                    background: 'var(--surface, #ffffff)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <strong>{p.persona_name}</strong>
+                    <span className="pill">Hypothetical</span>
+                  </div>
+                  <p className="muted" style={{ marginTop: 0, marginBottom: 10 }}>
+                    {p.customer_mentality}
+                  </p>
+                  <div style={{ fontSize: '0.9rem' }}>
+                    <strong>Positive reactions:</strong>
+                    {renderBulletList(p.positive_reactions)}
+                    <strong>Negative reactions:</strong>
+                    {renderBulletList(p.negative_reactions)}
+                    <strong>Missing expectations:</strong>
+                    {renderBulletList(p.missing_expectations)}
+                    <strong>Purchase objections:</strong>
+                    {renderBulletList(p.purchase_objections)}
+                    <strong>What would convince them:</strong>
+                    {renderBulletList(p.convincing_factors)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </>
+      )}
+
+      <Card>
+        <div className="card-heading">
+          <div>
+            <span className="kicker">Scoped to current user, business, and selected product</span>
+            <h3>Previous Simulations</h3>
+          </div>
+        </div>
+        {loadingHistory ? (
+          <p className="muted">Loading simulation history...</p>
+        ) : history.length === 0 ? (
+          <p className="muted">No simulations run yet for this scope.</p>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {history.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="quiet-button"
+                style={{
+                  justifyContent: 'space-between',
+                  width: '100%',
+                  padding: '10px 12px',
+                  border: activeSim?.id === item.id ? '1px solid var(--accent, #6d28d9)' : '1px solid var(--border, #e2e8f0)',
+                  borderRadius: 10,
+                }}
+                onClick={() => setActiveSim(item)}
+              >
+                <span>
+                  <strong>{item.product_name}</strong> · {item.product_category} ({item.price})
+                </span>
+                <span className="muted">
+                  {item.perspectives?.length || 0} perspectives · {new Date(item.created_at).toLocaleString()}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+
+function MemoryPage({ profile, analysis, product }) {
+  const [activity, setActivity] = useState({ items: [], total: 0, limit: 10, offset: 0, has_more: false });
+  const [opFilter, setOpFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadActivity = async (offset = 0, op = opFilter) => {
+    setLoading(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({
+        business_id: '1',
+        limit: '10',
+        offset: String(offset),
+      });
+      if (product?.id) params.set('product_id', String(product.id));
+      if (op) params.set('operation', op);
+      const data = await request(`/memory/activity?${params.toString()}`);
+      setActivity(data);
+    } catch (err) {
+      setError(err.message || 'Could not load memory activity');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadActivity(0, opFilter);
+  }, [product?.id, opFilter]);
+
   return (
     <>
       <div className="page-heading">
@@ -1911,7 +2771,7 @@ function MemoryPage({ profile, analysis }) {
         </div>
       </div>
 
-      <div className="two-col">
+      <div className="two-col" style={{ marginBottom: 18 }}>
         <Card>
           <div className="card-heading">
             <h3>Business profile</h3>
@@ -1935,7 +2795,7 @@ function MemoryPage({ profile, analysis }) {
           </p>
           <div className="memory-row">
             <span>Mode</span>
-            <b>Local memory fallback</b>
+            <b>Hindsight Cloud</b>
           </div>
           <div className="memory-row">
             <span>Principle</span>
@@ -1943,6 +2803,93 @@ function MemoryPage({ profile, analysis }) {
           </div>
         </Card>
       </div>
+
+      <Card>
+        <div className="card-heading">
+          <div>
+            <span className="kicker">Hindsight Cloud</span>
+            <h3>Memory Activity</h3>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <select
+              aria-label="Filter memory operation"
+              value={opFilter}
+              onChange={(e) => setOpFilter(e.target.value)}
+            >
+              <option value="">All operations</option>
+              <option value="retain">Retain (saved)</option>
+              <option value="recall">Recall (retrieved)</option>
+              <option value="reflect">Reflect</option>
+            </select>
+            <button className="quiet-button" type="button" onClick={() => loadActivity(activity.offset, opFilter)}>
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {error && <p className="error-text">{error}</p>}
+        {loading ? (
+          <p className="muted">Loading memory activity...</p>
+        ) : activity.items?.length ? (
+          <>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Activity</th>
+                    <th>Operation</th>
+                    <th>Duration</th>
+                    <th>Retrieved</th>
+                    <th>Bank</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activity.items.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <span className={`pill ${item.status === 'success' ? '' : 'danger-pill'}`}>
+                          {item.label}
+                        </span>
+                      </td>
+                      <td>{item.operation}</td>
+                      <td>{Math.round(item.duration_ms)} ms</td>
+                      <td>{item.memories_retrieved_count}</td>
+                      <td className="muted">{item.bank_id || '-'}</td>
+                      <td className="muted">{String(item.created_at || '').slice(0, 19).replace('T', ' ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+              <span className="muted">
+                Showing {activity.offset + 1}–{activity.offset + activity.items.length} of {activity.total}
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="quiet-button"
+                  type="button"
+                  disabled={activity.offset === 0}
+                  onClick={() => loadActivity(Math.max(0, activity.offset - activity.limit), opFilter)}
+                >
+                  Previous
+                </button>
+                <button
+                  className="quiet-button"
+                  type="button"
+                  disabled={!activity.has_more}
+                  onClick={() => loadActivity(activity.offset + activity.limit, opFilter)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <Empty text="No Hindsight memory activity logged yet for this scope." />
+        )}
+      </Card>
     </>
   );
 }
@@ -2259,7 +3206,132 @@ function ProductsManager({ products, activeProduct, onCreateAndActivate, onActiv
   );
 }
 
-function SettingsPage({ profile, setProfile, reset }) {
+function TrendProvidersCard() {
+  const [providers, setProviders] = useState([]);
+  useEffect(() => {
+    request('/trends/providers')
+      .then((res) => setProviders(res?.providers || []))
+      .catch(() => setProviders([]));
+  }, []);
+  return (
+    <Card style={{ marginBottom: 18 }}>
+      <div className="card-heading">
+        <div>
+          <span className="kicker">External Data Sources</span>
+          <h3>Trend Intelligence Providers</h3>
+        </div>
+        <TrendingUp size={18} color="#635BFF" />
+      </div>
+      <div className="stack" style={{ gap: 8 }}>
+        {providers.map((p) => (
+          <div key={p.provider} className="memory-row">
+            <span>
+              <strong>{p.label}</strong>
+              <div className="muted" style={{ fontSize: '0.82rem' }}>{p.reason}</div>
+            </span>
+            <span className="pill">{p.status}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function AIActivitySection({ product }) {
+  const [perf, setPerf] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadPerf = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({ business_id: '1', recent_limit: '10' });
+      if (product?.id) params.set('product_id', String(product.id));
+      setPerf(await request(`/assistant/performance?${params.toString()}`));
+    } catch (err) {
+      setError(err.message || 'Could not load AI activity');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPerf();
+  }, [product?.id]);
+
+  return (
+    <Card style={{ marginTop: 18 }}>
+      <div className="card-heading">
+        <div>
+          <span className="kicker">Observability</span>
+          <h3>AI Activity</h3>
+        </div>
+        <button className="quiet-button" type="button" onClick={loadPerf}>
+          Refresh
+        </button>
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {loading ? (
+        <p className="muted">Loading AI activity...</p>
+      ) : perf ? (
+        <>
+          <div className="evidence-row" style={{ marginBottom: 12 }}>
+            <span className="evidence-chip">Requests: <b>{perf.total_requests}</b></span>
+            <span className="evidence-chip">Avg: <b>{perf.avg_duration_ms} ms</b></span>
+            <span className="evidence-chip">P95: <b>{perf.p95_duration_ms} ms</b></span>
+            <span className="evidence-chip">Avg LLM calls: <b>{perf.avg_llm_calls}</b></span>
+            <span className="evidence-chip">Hindsight ops: <b>{perf.hindsight_operations?.total ?? 0}</b></span>
+            <span className="evidence-chip">Tavily ops: <b>{perf.tavily_operations ?? 0}</b></span>
+            <span className="evidence-chip">Cache hit: <b>{perf.cache_hit_rate}%</b></span>
+          </div>
+          {perf.recent_requests?.length ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Request ID</th>
+                    <th>Intent</th>
+                    <th>Duration</th>
+                    <th>LLM Calls</th>
+                    <th>Hindsight</th>
+                    <th>Tavily</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {perf.recent_requests.map((r) => (
+                    <tr key={r.request_id}>
+                      <td className="muted">{r.request_id}</td>
+                      <td>{r.intent}</td>
+                      <td>{Math.round(r.total_ms)} ms</td>
+                      <td>{r.llm_call_count}</td>
+                      <td>
+                        {r.hindsight_recall_status === 'skipped' && r.hindsight_reflect_status === 'skipped'
+                          ? 'skipped'
+                          : `${r.hindsight_recall_status}/${r.hindsight_reflect_status}`}
+                      </td>
+                      <td>{r.tavily_status}</td>
+                      <td>
+                        <span className={`pill ${r.status === 'success' ? '' : 'danger-pill'}`}>
+                          {r.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty text="No AI assistant requests logged yet for this scope." />
+          )}
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
+function SettingsPage({ profile, setProfile, reset, product }) {
   const [form, setForm] = useState(profile);
 
   useEffect(() => {
@@ -2304,6 +3376,9 @@ function SettingsPage({ profile, setProfile, reset }) {
           </div>
         </form>
       </Card>
+
+      <TrendProvidersCard />
+      <AIActivitySection product={product} />
 
       <Card className="danger-card">
         <h3>Demo controls</h3>
@@ -2653,7 +3728,10 @@ function App() {
             <Strategy key={activeProduct?.id || 'none'} post={post} onGenerate={generate} profile={profile} />
           )}
           {page === 'assistant' && <Assistant key={activeProduct?.id || 'none'} product={activeProduct} />}
-          {page === 'memory' && <MemoryPage key={activeProduct?.id || 'none'} profile={profile} analysis={analysis} />}
+          {page === 'simulator' && (
+            <CustomerSimulator key={activeProduct?.id || 'none'} profile={profile} product={activeProduct} />
+          )}
+          {page === 'memory' && <MemoryPage key={activeProduct?.id || 'none'} profile={profile} analysis={analysis} product={activeProduct} />}
           {page === 'settings' && (
             <>
               <ProductsManager
@@ -2665,7 +3743,7 @@ function App() {
                 onDelete={deleteProductItem}
               />
               <AIConfig />
-              <SettingsPage profile={profile} setProfile={setProfile} reset={reset} />
+              <SettingsPage profile={profile} setProfile={setProfile} reset={reset} product={activeProduct} />
             </>
           )}
         </div>

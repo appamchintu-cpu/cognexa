@@ -268,6 +268,18 @@ export async function demoRequest(path, options = {}) {
   if (pathname === '/trends' && method === 'POST') {
     return { trends: DEMO_TRENDS };
   }
+  if (pathname === '/trends/intelligence' && method === 'POST') {
+    return {
+      seed_topic: body.seed_topic || 'Custom Cakes',
+      geography_scope: 'India-level (IN)',
+      time_series: [],
+      related_topics_breakdown: [],
+      related_queries: [],
+      regional_interest: [],
+      youtube: { most_viewed: [], recent_relevant: [] },
+      provider_statuses: [{ provider: 'serpapi', available: false }, { provider: 'youtube', available: false }],
+    };
+  }
   if (pathname === '/trends/live' && method === 'POST') {
     return {
       configured: true,
@@ -318,6 +330,38 @@ export async function demoRequest(path, options = {}) {
   }
   if (pathname === '/ai/config') {
     return { provider: 'demo', model: 'preview-mode', base_url: '', configured: false, api_key_masked: '' };
+  }
+  if (pathname === '/assistant/performance') {
+    return {
+      total_requests: 0,
+      successful_requests: 0,
+      failed_requests: 0,
+      avg_duration_ms: 0,
+      median_duration_ms: 0,
+      p95_duration_ms: 0,
+      avg_llm_calls: 0,
+      hindsight_operations: { retain: 0, recall: 0, reflect: 0, total: 0 },
+      tavily_operations: 0,
+      cache_hit_rate: 0,
+      recent_requests: [],
+    };
+  }
+  if (pathname === '/trends/providers') {
+    return {
+      providers: [
+        { provider: 'serpapi', label: 'SerpApi (Google Trends)', configured: false, available: false, status: 'not_configured', reason: 'Demo mode' },
+        { provider: 'google_trends', label: 'Google Trends (Official API Alpha)', configured: false, available: false, status: 'unavailable', reason: 'Demo mode' },
+        { provider: 'youtube', label: 'YouTube Data API v3', configured: false, available: false, status: 'not_configured', reason: 'Demo mode' },
+        { provider: 'tavily', label: 'Tavily Web & News Research', configured: false, available: false, status: 'not_configured', reason: 'Demo mode' },
+        { provider: 'searchapi', label: 'SearchApi (Optional Google Trends)', configured: false, available: false, status: 'not_configured', reason: 'Demo mode' },
+      ],
+    };
+  }
+  if (pathname === '/trends/history') {
+    return { items: [] };
+  }
+  if (pathname === '/memory/activity' || pathname === '/simulator/history') {
+    return { items: [], total: 0, limit: 10, offset: 0, has_more: false };
   }
   if (pathname.startsWith('/memory/')) {
     return { items: [], banks: [], connected: false, mode: 'preview' };

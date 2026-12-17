@@ -1,0 +1,82 @@
+MARKETMIND — AGENT ARCHITECTURE HANDOFF
+========================================
+
+1. OVERVIEW & STACK
+-------------------
+MarketMind is a local-first marketing analytics & AI assistant app for small businesses, scoped by business_id and product_id.
+- Backend: FastAPI + Uvicorn (Python 3.14, .venv/), SQLite (backend/marketmind.db, overrideable via MARKETMIND_DB).
+- Frontend: React 18 + Vite + Recharts + Lucide icons (frontend/src/main.jsx, frontend/src/styles.css, frontend/src/demoFallback.js).
+- Static Fallback: When deployed to GitHub Pages (IS_STATIC_PAGES), frontend falls back to demoFallback.js in-browser. Locally, frontend (localhost:5173) talks to backend (localhost:8000).
+
+2. CORE DATA & ISOLATION MODEL
+------------------------------
+- Primary entity: businesses (id, name, category, location, products, audience, brand_tone, ...).
+- Product scoping: products (id, business_id, name, is_active, ...).
+  - Posts, competitors, recommendations, and Hindsight memory banks are isolated by (business_id, product_id).
+  - Posts table (backend/posts.py): required fields (post_type, topic, likes, comments, date); optional nullable columns (shares, reach, impressions) auto-migrated via PRAGMA table_info(posts).
+  - Engagement metric: likes + comments (kept invariant even when shares is null).
+
+3. EXTERNAL INTEGRATIONS
+------------------------
+A. LLM Gateway (backend/ai_config.py)
+- Stored in SQLite table ai_config (provider, base_url, model, api_key) — configurable in Settings UI or PUT /ai/config.
+- Uses OpenAI-compatible /chat/completions endpoint via urllib.request.
+- Exposes chat(messages, temperature) and chat_with_tools(messages, tools) (supports OpenAI tool calling).
+- Locally pointed at 9Router (http://localhost:20128/v1) or any OpenAI-compatible provider.
+
+B. Long-Term Memory: Hindsight Cloud (backend/memory.py)
+- Live cloud connection to https://api.hindsight.ai using hindsight_client SDK (HINDSIGHT_API_KEY, HINDSIGHT_MODE=cloud, HINDSIGHT_BANK_PREFIX=marketmind in .env).
+- Bank naming: marketmind-u-{user_id}-b-{business_id}-p-{product_id} (or without -p-{product_id} for business-wide).
+- Local registry table memory_banks in SQLite maps scopes to canonical cloud bank_ids and prevents arbitrary bank access.
+- Single-threaded ThreadPoolExecutor(max_workers=1) runs all Hindsight SDK calls so aiohttp's event loop never crosses threads.
+- Operations:
+  - retain_for_scope: saves facts/lessons/events to Hindsight Cloud.
+  - recall_for_scope: semantic memory retrieval.
+  - reflect_for_scope: synthesized reflection over past memory (used when history/past/lesson/outcome keywords appear).
+
+C. Live Web Search: Tavily (backend/search_service.py, backend/search_tools.py)
+- Configured via TAVILY_API_KEY in .env.
+- Provides 4 agent tools: search_competitors, search_market_research, search_industry_trends, search_news.
+- Also powers /trends/live and /competitors/discover.
+
+4. AI vs RULE-BASED BOUNDARY (CRITICAL FOR AGENTS)
+--------------------------------------------------
+Where AI (LLM / Tavily / Hindsight) IS used:
+- AI Assistant (backend/assistant.py -> POST /assistant & POST /assistant/stream):
+  - Classifies intent: general | social_analytics | competitors | trends | memory.
+  - Selective retrieval: skips Hindsight/web search on general & simple social_analytics queries; calls recall_for_scope (+ reflect_for_scope on history queries) for memory/competitors/trends.
+  - Deterministic fast-path: simple numerical social questions ("how many posts", "average engagement", "best format/topic") return directly from SQLite in ~5ms with 0 LLM calls.
+  - 60s TTL read cache (_READ_CACHE), invalidated via clear_assistant_cache() on post writes/deletes/imports.
+  - Streams progress + tool_call + done events over SSE (/assistant/stream).
+- Competitor Discovery (backend/competitors.py -> POST /competitors/discover): Tavily search + ai_chat extraction.
+- Live Trends (backend/main.py -> POST /trends/live): Tavily search + news.
+- Analytics AI Narrative (backend/analyzer.py -> POST /analyze): Deterministic SQL math + optional ai_chat narrative (ai_report) when include_ai=True; retains summary to Hindsight Cloud.
+
+Where AI is NOT used (hardcoded / deterministic):
+- Post Generator (backend/generator.py -> POST /generate-post): Template strings (no LLM call; calls memory.recall/retain only).
+- 7-Day Campaign (backend/campaigns.py -> POST /generate-campaign): Fixed 7-day template populated with best_post_type & best_topic from analyzer.
+- Caption Checker (backend/checker.py -> POST /check-post): Hardcoded keyword rules (location, CTA, word count).
+- Creator Discovery (backend/creators.py): Rule/DB-based, no LLM.
+- Charts & Insights (backend/analyzer.py, frontend/src/main.jsx): 100% deterministic math from SQLite. `metrics_availability` gates which of the 6 Social Analytics charts render (Likes, Comments, Shares, Engagement Rate, Reach, Impressions).
+
+5. API SURFACE SUMMARY (backend/main.py)
+----------------------------------------
+- Health & Config: GET /health, GET /memory/health, GET /memory/banks, GET /search/health, GET/PUT /ai/config.
+- Memory: POST /memory/recall, POST /memory/reflect.
+- Assistant: POST /assistant (JSON), POST /assistant/stream (SSE).
+- Posts & Analytics: GET/POST/DELETE /posts, POST /posts/import-csv, POST /analyze, GET /connectors/social.
+- Competitors & Trends: GET/POST/DELETE /competitors, POST /competitors/discover, POST /competitors/{id}/research, POST /trends, POST /trends/live, POST /trends/observations.
+- Campaigns & Content: POST /generate-post, POST /generate-campaign, POST /check-post, POST /learn, POST /recommendations/{id}/status|link.
+- Scope: GET/POST/PUT /business, GET/POST/PUT/DELETE /business/{id}/products, POST /business/{id}/products/{pid}/activate, POST /reset-demo.
+
+6. TESTING & BUILD COMMANDS
+---------------------------
+- Backend tests: `.venv/bin/pytest -q` (uses isolated temp SQLite via MARKETMIND_DB).
+- Frontend build: `npm --prefix frontend run build` (Vite outputs to frontend/dist/).
+- Dev servers: backend `.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload`, frontend `npm --prefix frontend run dev`.
+
+7. KNOWN GOTCHAS FOR NEXT AGENT
+-------------------------------
+- `backend/assistant.py` exposes `ai_chat` and `ai_chat_with_tools` at module level for test monkeypatching, and its system prompt must retain exact phrases checked by tests/test_phase11.py (`Never output meta-commentary`, `If they say hello`, `only in clear, natural English`).
+- `backend/generator.py` and `backend/checker.py` still contain legacy bakery placeholder strings ("Sweet Corner", "#HyderabadBakery") because they are template-based and not yet wired to `ai_chat`.
+- Hindsight memory banks are isolated per product_id; memories stored under business-wide scope (product_id=None) will not appear when querying a specific product bank.

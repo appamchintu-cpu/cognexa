@@ -58,59 +58,191 @@ def _content(document: dict[str, Any]) -> str:
     return str(value)
 
 
-def _response_text(raw: str) -> str:
-    raw = raw.lstrip("\\ufeff")
+def _extract_text_parts(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    return str(content)
+
+
+def _merge_tool_call_delta(acc: dict[int, dict[str, Any]], delta_calls: list[Any]) -> None:
+    for pos, tc in enumerate(delta_calls):
+        if not isinstance(tc, dict):
+            continue
+        idx = tc.get("index", pos)
+        if not isinstance(idx, int):
+            idx = pos
+        entry = acc.setdefault(
+            idx,
+            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+        )
+        if tc.get("id"):
+            entry["id"] = str(tc["id"])
+        if tc.get("type"):
+            entry["type"] = str(tc["type"])
+        fn = tc.get("function")
+        if isinstance(fn, dict):
+            if fn.get("name"):
+                entry["function"]["name"] = str(fn["name"])
+            if fn.get("arguments") is not None:
+                args = fn["arguments"]
+                if isinstance(args, dict):
+                    entry["function"]["arguments"] = json.dumps(args)
+                else:
+                    entry["function"]["arguments"] += str(args)
+
+
+def _normalize_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_calls, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for i, tc in enumerate(raw_calls):
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        args = fn.get("arguments")
+        if isinstance(args, dict):
+            args_str = json.dumps(args)
+        elif args is None:
+            args_str = "{}"
+        else:
+            args_str = str(args)
+        normalized.append(
+            {
+                "id": str(tc.get("id") or f"call_{i + 1}"),
+                "type": str(tc.get("type") or "function"),
+                "function": {"name": name, "arguments": args_str},
+            }
+        )
+    return normalized
+
+
+def _parse_chat_completion(raw: str) -> dict[str, Any]:
+    cleaned = (raw or "").lstrip("\ufeff").strip()
+    if not cleaned:
+        raise ValueError("provider returned an empty response")
+
+    # Fast path: standard single JSON object
     try:
-        return _content(json.loads(raw)).strip()
+        document = json.loads(cleaned)
+        if isinstance(document, dict):
+            if document.get("error") and not document.get("choices"):
+                err = document["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise ValueError(f"provider error: {msg}")
+            choices = document.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                choice = choices[0]
+                message = choice.get("message") or {}
+                content = _extract_text_parts(message.get("content")).strip()
+                tool_calls = _normalize_tool_calls(message.get("tool_calls"))
+                finish_reason = choice.get("finish_reason") or ""
+                if content or tool_calls:
+                    return {
+                        "role": "assistant",
+                        "content": content,
+                        "tool_calls": tool_calls,
+                        "finish_reason": finish_reason,
+                    }
     except json.JSONDecodeError:
         pass
 
-    texts: list[str] = []
-    decoder = json.JSONDecoder()
-    position = 0
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith(":"):
-            continue
-        if line.startswith("data:"):
-            line = line[5:].strip()
-        if line == "[DONE]":
-            continue
-        try:
-            document = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        choice = (document.get("choices") or [{}])[0]
-        delta = choice.get("delta", {})
-        content = delta.get("content") if isinstance(delta, dict) else None
-        if content is None and choice.get("message"):
-            content = choice["message"].get("content")
-        if content is not None:
-            texts.append(str(content) if not isinstance(content, list) else "".join(str(part.get("text", "")) for part in content if isinstance(part, dict)))
-    if texts:
-        return "".join(texts).strip()
+    # Multi-object / SSE / concatenated JSON fallback
+    documents: list[dict[str, Any]] = []
+    # Try SSE line-by-line first if "data:" frames are present
+    if "data:" in cleaned:
+        for line in cleaned.splitlines():
+            line = line.strip()
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                line = line[5:].strip()
+            if line == "[DONE]":
+                continue
+            try:
+                doc = json.loads(line)
+                if isinstance(doc, dict):
+                    documents.append(doc)
+            except json.JSONDecodeError:
+                continue
 
-    while position < len(raw):
-        while position < len(raw) and (raw[position].isspace() or raw[position] in "\\r\\n"):
-            position += 1
-        if position >= len(raw):
-            break
-        try:
-            document, end = decoder.raw_decode(raw, position)
-        except json.JSONDecodeError:
-            position = raw.find("{", position + 1)
-            if position < 0:
+    # If no SSE documents were parsed, decode concatenated JSON objects with raw_decode
+    if not documents:
+        decoder = json.JSONDecoder()
+        position = 0
+        length = len(cleaned)
+        while position < length:
+            while position < length and cleaned[position].isspace():
+                position += 1
+            if position >= length:
                 break
+            try:
+                doc, end = decoder.raw_decode(cleaned, position)
+                if isinstance(doc, dict):
+                    documents.append(doc)
+                position = end
+            except json.JSONDecodeError:
+                next_brace = cleaned.find("{", position + 1)
+                if next_brace < 0:
+                    break
+                position = next_brace
+
+    texts: list[str] = []
+    message_tool_calls: list[dict[str, Any]] = []
+    delta_tool_calls: dict[int, dict[str, Any]] = {}
+    finish_reason = ""
+
+    for doc in documents:
+        if doc.get("error") and not doc.get("choices"):
+            err = doc["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            raise ValueError(f"provider error: {msg}")
+        choices = doc.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
             continue
-        choice = (document.get("choices") or [{}])[0]
-        message = choice.get("message") or {}
-        delta = choice.get("delta") or {}
-        content = message.get("content") or delta.get("content")
-        if content is not None:
-            texts.append(str(content) if not isinstance(content, list) else "".join(str(part.get("text", "")) for part in content if isinstance(part, dict)))
-        position = end
-    if texts:
-        return "".join(texts).strip()
+        choice = choices[0]
+        if choice.get("finish_reason"):
+            finish_reason = str(choice["finish_reason"])
+        message = choice.get("message")
+        if isinstance(message, dict):
+            text_part = _extract_text_parts(message.get("content"))
+            if text_part:
+                texts.append(text_part)
+            if message.get("tool_calls"):
+                message_tool_calls.extend(_normalize_tool_calls(message.get("tool_calls")))
+        delta = choice.get("delta")
+        if isinstance(delta, dict):
+            text_part = _extract_text_parts(delta.get("content"))
+            if text_part:
+                texts.append(text_part)
+            if isinstance(delta.get("tool_calls"), list):
+                _merge_tool_call_delta(delta_tool_calls, delta["tool_calls"])
+
+    combined_tool_calls = message_tool_calls or _normalize_tool_calls(
+        [delta_tool_calls[idx] for idx in sorted(delta_tool_calls)]
+    )
+    combined_content = "".join(texts).strip()
+    if combined_content or combined_tool_calls:
+        return {
+            "role": "assistant",
+            "content": combined_content,
+            "tool_calls": combined_tool_calls,
+            "finish_reason": finish_reason,
+        }
+    raise ValueError("provider returned no readable assistant content")
+
+
+def _response_text(raw: str) -> str:
+    parsed = _parse_chat_completion(raw)
+    if parsed.get("content"):
+        return str(parsed["content"])
     raise ValueError("provider returned no readable assistant content")
 
 
@@ -143,22 +275,8 @@ def chat_with_tools(
     try:
         with urllib.request.urlopen(request, timeout=45) as response:
             raw = response.read().decode()
-        document = json.loads(raw.lstrip("\ufeff"))
-        message = (document.get("choices") or [{}])[0].get("message") or {}
-        content = message.get("content")
-        if isinstance(content, list):
-            content = "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
-            )
-        return {
-            "role": "assistant",
-            "content": (content or "").strip() if content is not None else "",
-            "tool_calls": message.get("tool_calls") or [],
-        }
-    except json.JSONDecodeError:
-        return {"role": "assistant", "content": _response_text(raw), "tool_calls": []}
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, OSError) as exc:
+        return _parse_chat_completion(raw)
+    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(f"AI provider request failed: {exc}") from exc
 
 

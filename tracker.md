@@ -77,13 +77,62 @@ Current phase: Phase 1 — Product Context Integration
 - Hindsight Cloud calls require careful client lifecycle handling; SQLite fallback remains necessary.
 - Test suite emits FastAPI deprecation warnings.
 
-## Verification
+## Phase 1 — AI Observability & Performance Profiling (Completed)
 
-- Backend targeted product/context tests: `./.venv/bin/python -m pytest tests/test_product_isolation.py tests/test_phase6.py -q` → 6 passed.
-- Backend regression suite: `./.venv/bin/python -m pytest -q` → 25 passed after the competitor insert fix.
-- Frontend: `npm --prefix frontend run build` → passed.
-- Known warning: FastAPI `on_event` deprecation remains.
+- Added `backend/observability.py` with `ai_execution_logs` and `memory_activity_logs` SQLite tables and `contextvars` request tracing.
+- Instrumented `backend/assistant.py` (`POST /assistant` and `POST /assistant/stream`) and `backend/memory.py` (`retain_for_scope`, `recall_for_scope`, `reflect_for_scope`).
+- Added protected `GET /assistant/performance` and `GET /memory/activity` endpoints in `backend/main.py` with business/product/user isolation and optional `MARKETMIND_API_TOKEN` Bearer auth.
+- Added `AI Activity` section in Settings and `Memory Activity` view in Memory (`frontend/src/main.jsx`, `frontend/src/demoFallback.js`).
 
-## Next priority
+### Performance Baseline (Measured on temp copy of `backend/marketmind.db` with live 9Router + Hindsight Cloud)
+1. `"How many posts do I have?"` → intent `social_analytics`, `4.55 ms`, `0` LLM calls, SQL `business_profile/product_scope/social_analytics`, Hindsight skipped, Tavily skipped, cache miss, `success`.
+2. `"What was my average engagement last month?"` → intent `memory` (misrouted from `social_analytics` due to `"last month"` keyword), `29,644.12 ms`, `1` LLM call, Hindsight `recall` + `reflect` both `success`, Tavily skipped, cache miss, `success`.
+3. `"What content performed best?"` → intent `social_analytics` (missed fast-path), `29,379.28 ms`, `1` LLM call, SQL `social_analytics`, Hindsight skipped, Tavily skipped, cache hit, `success`.
+4. `"What have we learned from previous campaigns?"` → intent `general` (missed `memory` keywords), `1,870.37 ms`, `1` LLM call, Hindsight skipped, Tavily skipped, cache miss, `success`.
+5. `"Analyse my competitor's latest content strategy."` → failed (`ValueError` in `ai_config.py:146` `JSONDecodeError: Extra data` on tool-calling response from upstream provider).
 
-Add products with backend-enforced ownership and product-scoped context before redesigning feature pages. Then build the shared sidebar/product selector and Trends page against real backend response shapes.
+### Verification
+- `.venv/bin/pytest -q`: **57 passed** (including 6 new tests in `tests/test_phase1_observability.py`).
+- `npm --prefix frontend run build`: **passed** (Vite production build succeeded in 755ms).
+- Known issues:
+  - FastAPI `on_event` deprecation warning remains.
+  - `ai_config.py` `chat_with_tools` failed with `JSONDecodeError: Extra data` on upstream provider response for competitor tool-calling query.
+  - Intent routing & fast-path coverage gaps identified in baseline (to be addressed in Phase 2).
+
+## Phase 2 — AI Routing, Latency & Tool-Calling Optimization (Completed)
+
+- Upgraded `classify_intent` in `backend/assistant.py` to multi-signal scored routing.
+- Restored deterministic SQL analytics fast-paths (`_deterministic_analytics_answer`, `_extract_date_range`, `_filter_posts_by_date`) with 0 LLM/Hindsight calls for pure numerical queries.
+- Added user/business/product/date-range/query-scoped response caching, cache invalidation on post mutations and `/reset-demo`, and `cache_lookup_ms` logging in `backend/observability.py`.
+- Replaced naive JSON parsing in `backend/ai_config.py` with `_parse_chat_completion` (single JSON, SSE frames, concatenated JSON via `raw_decode`).
+- Added regression suite `tests/test_phase2_optimization.py` (7 tests).
+
+## Phase 2.1 — Technical Verification (Completed)
+
+- **Hindsight thread safety**: Verified `asyncio.to_thread` + single-threaded `Memory._executor` (`max_workers=1`) keeps all `Hindsight` SDK calls on one dedicated thread. Added `threading.Lock` (`_state_lock`) around `_provisioned_banks` and `_health_cache`, and `INSERT OR IGNORE` in `resolve_bank` to prevent concurrent `UNIQUE constraint failed` races.
+- **Auth & data isolation**: Fixed `POST /assistant` and `POST /assistant/stream` to enforce `_resolve_user_scope` (previously bypassed). Added `MARKETMIND_API_TOKENS` token-bound identity (ignoring `X-User-Id`), fail-closed `401` in `MARKETMIND_ENV=production` when unconfigured, and `403` product-ownership checks across all assistant/observability routes.
+- **Verification**:
+  - `.venv/bin/pytest -q`: **67 passed, 0 failed** (including `tests/test_phase2_1_verification.py`).
+  - `npm --prefix frontend run build`: **passed**.
+
+## Phase 3.0 — Customer Mind Simulator (MVP) (Completed)
+
+- Added `backend/simulator.py` with input validation, structured AI output validation (5–8 distinct hypothetical customer perspectives + consolidated analysis), SQLite `customer_simulations` persistence, and single-call consolidated Hindsight retention (`retain_for_scope`, non-fatal on failure).
+- Added protected `POST /simulator/run`, `GET /simulator/history`, and `GET /simulator/{simulation_id}` endpoints in `backend/main.py` enforcing `_resolve_user_scope` and business/product ownership.
+- Added **Customer Mind Simulator** view in `frontend/src/main.jsx` and empty-history fallback in `frontend/src/demoFallback.js`.
+- Added `tests/test_phase3_0_simulator.py` (4 tests covering creation, validation, auth/ownership/history isolation, AI provider errors, and Hindsight failure handling).
+
+## In-Depth Trend Intelligence for Trends Overview (Completed)
+
+- Added `backend/trend_intelligence.py` with `SerpApiGoogleTrendsProvider` as the primary Google Trends provider. It supports `TIMESERIES`, `RELATED_QUERIES`, `RELATED_TOPICS`, and `GEO_MAP_0` through `https://serpapi.com/search` using server-only `SERPAPI_API_KEY`.
+- Added context-aware geo/date handling, up to five topic comparison, SerpApi normalization, India-level geographic labelling, weekly storage, calendar-month aggregation, scoped provider caching, and 401/403/429/5xx/timeout handling.
+- Kept SearchApi as an optional provider, but removed it as the default Trends time-series source. Tavily and YouTube remain unchanged.
+- Updated `/trends/providers`, `/trends/discover`, `/trends/intelligence`, and `/trends/history` integration while preserving existing authentication and isolation.
+- Updated `frontend/src/demoFallback.js` with the SerpApi provider entry.
+- Replaced the Trends Overview UI with exactly three sections: Search Interest Graph, Trending Topics + Trending Keywords, and Trending YouTube Videos. Added weekly/monthly views, four date filters, strict 0–100 chart scaling, actual provider empty states, topic/query interactions, and responsive video cards.
+- Expanded `tests/test_trend_intelligence.py` for provider ordering/status and SerpApi partial-failure behavior; dedicated mocked SerpApi normalization tests are included in the test suite changes.
+
+
+
+
+

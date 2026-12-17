@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,6 +75,7 @@ class Memory:
         self.mode = "cloud"
         self._client: Any = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hindsight-cloud")
+        self._state_lock = threading.Lock()
         self._provisioned_banks: set[str] = set()
         self._health_cache: tuple[float, dict[str, Any]] | None = None
 
@@ -199,7 +201,7 @@ class Memory:
                 now = datetime.now(timezone.utc).isoformat()
                 db.execute(
                     """
-                    INSERT INTO memory_banks(user_id, business_id, product_id, bank_id, mission, created_at, last_verified_at)
+                    INSERT OR IGNORE INTO memory_banks(user_id, business_id, product_id, bank_id, mission, created_at, last_verified_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (user_id, business_id, product_id, bank_id, mission, now, None),
@@ -219,18 +221,19 @@ class Memory:
         business: dict[str, Any],
         product: dict[str, Any] | None,
     ) -> None:
-        if bank_id in self._provisioned_banks:
-            return
-        label = f"{business['name']} — {product['name']}" if product else business["name"]
-        try:
-            self._call_sdk(lambda client: client.create_bank(bank_id=bank_id, name=f"MarketMind: {label}", mission=mission))
-        except Exception as exc:
-            classified = _classify_error(exc)
-            if classified.code in {"hindsight_auth_error", "hindsight_insufficient_credits", "hindsight_rate_limit", "hindsight_timeout"}:
-                raise classified from exc
-            # Bank may already exist on Cloud; verify or continue only if not an auth/credit/rate error.
-            log.info("Hindsight bank %s create_bank note: %s", bank_id, exc.__class__.__name__)
-        self._provisioned_banks.add(bank_id)
+        with self._state_lock:
+            if bank_id in self._provisioned_banks:
+                return
+            label = f"{business['name']} — {product['name']}" if product else business["name"]
+            try:
+                self._call_sdk(lambda client: client.create_bank(bank_id=bank_id, name=f"MarketMind: {label}", mission=mission))
+            except Exception as exc:
+                classified = _classify_error(exc)
+                if classified.code in {"hindsight_auth_error", "hindsight_insufficient_credits", "hindsight_rate_limit", "hindsight_timeout"}:
+                    raise classified from exc
+                # Bank may already exist on Cloud; verify or continue only if not an auth/credit/rate error.
+                log.info("Hindsight bank %s create_bank note: %s", bank_id, exc.__class__.__name__)
+            self._provisioned_banks.add(bank_id)
         with sqlite3.connect(_db_path(), timeout=10) as db:
             db.execute(
                 "UPDATE memory_banks SET last_verified_at = ? WHERE bank_id = ?",
@@ -279,8 +282,9 @@ class Memory:
                 }
 
         now = time.monotonic()
-        if self._health_cache and (now - self._health_cache[0]) < 60.0:
-            return self._health_cache[1]
+        with self._state_lock:
+            if self._health_cache and (now - self._health_cache[0]) < 60.0:
+                return self._health_cache[1]
 
         try:
             self._call_sdk(lambda client: client.get_version())
@@ -291,7 +295,8 @@ class Memory:
                 "connected": True,
                 "url": self.url,
             }
-            self._health_cache = (now, payload)
+            with self._state_lock:
+                self._health_cache = (now, payload)
             return payload
         except Exception as exc:
             err = _classify_error(exc)
@@ -315,6 +320,10 @@ class Memory:
         tags: list[str] | None = None,
         document_id: str | None = None,
     ) -> dict[str, Any]:
+        import time
+        from .observability import log_memory_activity
+
+        t0 = time.perf_counter()
         record = self.resolve_bank(business_id, product_id, user_id=user_id)
         try:
             self._call_sdk(
@@ -326,9 +335,31 @@ class Memory:
                     document_id=document_id,
                 )
             )
+            log_memory_activity(
+                user_id=user_id,
+                business_id=business_id,
+                product_id=product_id,
+                bank_id=record["bank_id"],
+                operation="retain",
+                status="success",
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                memories_retrieved_count=0,
+            )
             return {"mode": "cloud", "bank_id": record["bank_id"], "stored": True}
         except Exception as exc:
-            raise _classify_error(exc) from exc
+            err = _classify_error(exc)
+            log_memory_activity(
+                user_id=user_id,
+                business_id=business_id,
+                product_id=product_id,
+                bank_id=record["bank_id"],
+                operation="retain",
+                status="failed",
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                memories_retrieved_count=0,
+                error_category=err.code,
+            )
+            raise err from exc
 
     def recall_for_scope(
         self,
@@ -338,17 +369,43 @@ class Memory:
         user_id: str = "default",
         budget: str = "mid",
     ) -> dict[str, Any]:
+        import time
+        from .observability import log_memory_activity
+
+        t0 = time.perf_counter()
         record = self.resolve_bank(business_id, product_id, user_id=user_id)
         try:
             result = self._call_sdk(lambda client: client.recall(bank_id=record["bank_id"], query=query, budget=budget))
             items = getattr(result, "results", None) or []
+            log_memory_activity(
+                user_id=user_id,
+                business_id=business_id,
+                product_id=product_id,
+                bank_id=record["bank_id"],
+                operation="recall",
+                status="success",
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                memories_retrieved_count=len(items),
+            )
             return {
                 "mode": "cloud",
                 "bank_id": record["bank_id"],
                 "results": [{"text": getattr(item, "text", str(item))} for item in items],
             }
         except Exception as exc:
-            raise _classify_error(exc) from exc
+            err = _classify_error(exc)
+            log_memory_activity(
+                user_id=user_id,
+                business_id=business_id,
+                product_id=product_id,
+                bank_id=record["bank_id"],
+                operation="recall",
+                status="failed",
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                memories_retrieved_count=0,
+                error_category=err.code,
+            )
+            raise err from exc
 
     def reflect_for_scope(
         self,
@@ -359,6 +416,10 @@ class Memory:
         budget: str = "low",
         context: str | None = None,
     ) -> dict[str, Any]:
+        import time
+        from .observability import log_memory_activity
+
+        t0 = time.perf_counter()
         record = self.resolve_bank(business_id, product_id, user_id=user_id)
         try:
             result = self._call_sdk(
@@ -369,13 +430,36 @@ class Memory:
                     context=context,
                 )
             )
+            text = getattr(result, "text", "") or ""
+            log_memory_activity(
+                user_id=user_id,
+                business_id=business_id,
+                product_id=product_id,
+                bank_id=record["bank_id"],
+                operation="reflect",
+                status="success",
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                memories_retrieved_count=1 if text else 0,
+            )
             return {
                 "mode": "cloud",
                 "bank_id": record["bank_id"],
-                "text": getattr(result, "text", "") or "",
+                "text": text,
             }
         except Exception as exc:
-            raise _classify_error(exc) from exc
+            err = _classify_error(exc)
+            log_memory_activity(
+                user_id=user_id,
+                business_id=business_id,
+                product_id=product_id,
+                bank_id=record["bank_id"],
+                operation="reflect",
+                status="failed",
+                duration_ms=(time.perf_counter() - t0) * 1000,
+                memories_retrieved_count=0,
+                error_category=err.code,
+            )
+            raise err from exc
 
     # Compatibility wrappers enforcing server-side scope validation (no arbitrary bank IDs)
     def retain(self, scope: str, content: str, **kwargs: Any) -> dict[str, Any]:

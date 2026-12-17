@@ -4,7 +4,7 @@ import os
 import sqlite3
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
@@ -19,7 +19,21 @@ from .creators import discover_creators, dismiss_creator, save_creator
 from .campaigns import generate_campaign
 from .checker import check_post
 from .assistant import answer_async, clear_assistant_cache
+from .simulator import (
+    SimulationProviderError,
+    SimulationValidationError,
+    get_simulation,
+    list_simulations,
+    run_simulation,
+)
+from .trend_intelligence import (
+    discover_topics,
+    get_provider_statuses,
+    list_historical_observations,
+    run_trend_intelligence,
+)
 from .memory import HindsightError, memory
+from .observability import get_memory_activity, get_performance_summary
 from .connectors.social import CSVValidationError
 from .posts import add_post, clear_posts, import_posts, list_posts
 from .search_service import SearchProviderError, search_service
@@ -367,6 +381,97 @@ async def live_trends(request: LiveTrendsRequest) -> dict[str, Any]:
     }
 
 
+class TrendDiscoverRequest(BaseModel):
+    business_id: int = 1
+    product_id: int | None = None
+    seed_topic: str = ""
+
+
+class TrendIntelligenceRequest(BaseModel):
+    business_id: int = 1
+    product_id: int | None = None
+    seed_topic: str = ""
+    granularity: str = "weekly"
+    range_days: int = 30
+    include_research: bool = True
+    include_youtube: bool = True
+    include_web_research: bool = True
+    include_topic_discovery: bool = True
+    include_ai_insights: bool = True
+
+
+@app.get("/trends/providers")
+def trends_providers_route() -> dict[str, Any]:
+    return {"providers": get_provider_statuses()}
+
+
+@app.post("/trends/discover")
+async def trends_discover_route(
+    request: TrendDiscoverRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
+    try:
+        return await asyncio.to_thread(
+            discover_topics,
+            user_id,
+            request.business_id,
+            request.product_id,
+            request.seed_topic,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/trends/intelligence")
+async def trends_intelligence_route(
+    request: TrendIntelligenceRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
+    try:
+        return await run_trend_intelligence(
+            user_id=user_id,
+            business_id=request.business_id,
+            product_id=request.product_id,
+            seed_topic=request.seed_topic,
+            granularity=request.granularity,
+            range_days=request.range_days,
+            include_research=request.include_research,
+            include_topic_discovery=request.include_topic_discovery,
+            include_youtube=request.include_youtube,
+            include_web_research=request.include_web_research,
+            include_ai_insights=request.include_ai_insights,
+        )
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/trends/history")
+def trends_history_route(
+    business_id: int = 1,
+    product_id: int | None = None,
+    seed_topic: str | None = None,
+    granularity: str = "weekly",
+    limit: int = 100,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(business_id, product_id, x_user_id, authorization)
+    return {
+        "items": list_historical_observations(
+            user_id=user_id,
+            business_id=business_id,
+            product_id=product_id,
+            seed_topic=seed_topic,
+            granularity=granularity,
+            limit=limit,
+        )
+    }
+
+
 @app.post("/trends/observations", status_code=201)
 def create_trend_observation(request: TrendObservationRequest) -> dict[str, Any]:
     if not get_business(request.business_id):
@@ -393,16 +498,94 @@ def check_post_route(request: CheckPostRequest) -> dict[str, Any]:
         raise HTTPException(404, str(exc)) from exc
 
 
+def _parse_api_tokens() -> dict[str, str]:
+    raw = os.getenv("MARKETMIND_API_TOKENS", "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return {str(k).strip(): str(v).strip() for k, v in parsed.items() if str(k).strip() and str(v).strip()}
+        except Exception:
+            return {}
+    mapping: dict[str, str] = {}
+    for item in raw.split(","):
+        if ":" in item:
+            tok, uid = item.split(":", 1)
+            tok, uid = tok.strip(), uid.strip()
+            if tok and uid:
+                mapping[tok] = uid
+    return mapping
+
+
+def _resolve_user_scope(
+    business_id: int,
+    product_id: int | None,
+    x_user_id: str | None = None,
+    authorization: str | None = None,
+) -> str:
+    token_map = _parse_api_tokens()
+    expected_token = os.getenv("MARKETMIND_API_TOKEN", "").strip()
+    is_prod = os.getenv("MARKETMIND_ENV", "").strip().lower() == "production" or os.getenv("MARKETMIND_REQUIRE_AUTH", "").strip() == "1"
+
+    supplied = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+
+    resolved_user: str | None = None
+    if token_map:
+        if not supplied or supplied not in token_map:
+            raise HTTPException(401, "Unauthorized: valid Bearer token required")
+        resolved_user = token_map[supplied]
+    elif expected_token:
+        if not supplied or supplied != expected_token:
+            raise HTTPException(401, "Unauthorized: valid Bearer token required")
+        resolved_user = os.getenv("MARKETMIND_AUTH_USER_ID", "authenticated").strip() or "authenticated"
+    elif is_prod:
+        raise HTTPException(401, "Unauthorized: authentication required in production")
+    else:
+        if os.getenv("MARKETMIND_ALLOW_DEV_USER_HEADER", "1").strip() == "0":
+            resolved_user = "default"
+        else:
+            resolved_user = (x_user_id or "default").strip() or "default"
+
+    if not get_business(business_id):
+        raise HTTPException(404, "Business not found")
+    if product_id is not None:
+        from .scope import ensure_product
+
+        if not ensure_product(business_id, product_id):
+            raise HTTPException(403, "Product not found for business")
+    return resolved_user
+
+
 @app.post("/assistant")
-async def assistant_route(request: AssistantRequest) -> dict[str, Any]:
+async def assistant_route(
+    request: AssistantRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
     try:
-        return await answer_async(request.business_id, request.product_id, request.message, request.history)
+        return await answer_async(
+            request.business_id,
+            request.product_id,
+            request.message,
+            request.history,
+            user_id=user_id,
+        )
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
 
 
 @app.post("/assistant/stream")
-async def assistant_stream_route(request: AssistantRequest) -> StreamingResponse:
+async def assistant_stream_route(
+    request: AssistantRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> StreamingResponse:
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
     async def on_progress(event: dict[str, Any]) -> None:
@@ -416,8 +599,11 @@ async def assistant_stream_route(request: AssistantRequest) -> StreamingResponse
                 request.message,
                 request.history,
                 on_progress=on_progress,
+                user_id=user_id,
             )
-            await queue.put(f"data: {json.dumps({'type': 'done', 'data': result})}\n\n")
+            await queue.put(
+                f"data: {json.dumps({'type': 'done', 'request_id': result.get('request_id'), 'data': result})}\n\n"
+            )
         except ValueError as exc:
             await queue.put(f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n")
         except Exception as exc:
@@ -435,6 +621,110 @@ async def assistant_stream_route(request: AssistantRequest) -> StreamingResponse
             yield chunk
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+class SimulatorRunRequest(BaseModel):
+    business_id: int = 1
+    product_id: int | None = None
+    product_name: str
+    product_description: str
+    product_category: str
+    price: str
+    key_features: list[str] | str
+    target_audience: str
+    target_market: str
+
+
+@app.post("/simulator/run", status_code=201)
+async def simulator_run_route(
+    request: SimulatorRunRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
+    try:
+        return await asyncio.to_thread(
+            run_simulation,
+            request.business_id,
+            request.product_id,
+            request.model_dump(),
+            user_id=user_id,
+        )
+    except SimulationValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except SimulationProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/simulator/history")
+def simulator_history_route(
+    business_id: int = 1,
+    product_id: int | None = None,
+    limit: int = 20,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(business_id, product_id, x_user_id, authorization)
+    return {"items": list_simulations(user_id=user_id, business_id=business_id, product_id=product_id, limit=limit)}
+
+
+@app.get("/simulator/{simulation_id}")
+def simulator_detail_route(
+    simulation_id: int,
+    business_id: int = 1,
+    product_id: int | None = None,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(business_id, product_id, x_user_id, authorization)
+    record = get_simulation(simulation_id, user_id=user_id, business_id=business_id, product_id=product_id)
+    if not record:
+        raise HTTPException(404, "Simulation not found")
+    return record
+
+
+@app.get("/assistant/performance")
+def assistant_performance(
+    business_id: int = 1,
+    product_id: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    recent_limit: int = 15,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(business_id, product_id, x_user_id, authorization)
+    return get_performance_summary(
+        user_id=user_id,
+        business_id=business_id,
+        product_id=product_id,
+        start_date=start_date,
+        end_date=end_date,
+        recent_limit=recent_limit,
+    )
+
+
+@app.get("/memory/activity")
+def memory_activity(
+    business_id: int = 1,
+    product_id: int | None = None,
+    operation: str | None = None,
+    status: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    user_id = _resolve_user_scope(business_id, product_id, x_user_id, authorization)
+    return get_memory_activity(
+        user_id=user_id,
+        business_id=business_id,
+        product_id=product_id,
+        operation=operation,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @app.post("/creators/discover")
@@ -629,7 +919,7 @@ def create_business(business: Business) -> dict[str, Any]:
 @app.post("/reset-demo")
 def reset_demo() -> dict[str, str]:
     with sqlite3.connect(path()) as db:
-        for table in ("posts", "competitors", "creators", "recommendations", "memories", "trend_observations", "products"):
+        for table in ("posts", "competitors", "creators", "recommendations", "memories", "trend_observations", "products", "customer_simulations", "trend_intel_observations", "trend_intel_cache", "trend_intel_youtube_snapshots"):
             db.execute(f"DROP TABLE IF EXISTS {table}")
         db.execute("DELETE FROM businesses WHERE id != 1")
         db.execute("UPDATE businesses SET name = ?, category = ?, location = ?, audience = ?, products = ?, price_range = ?, goal = ?, brand_tone = ? WHERE id = 1", tuple(DEFAULT[field] for field in FIELDS))
@@ -637,6 +927,7 @@ def reset_demo() -> dict[str, str]:
     if not list_products(1):
         create_product(1, {"name": "Birthday Cakes", "description": "Custom cakes for local celebrations", "category": "Cakes", "target_audience": "Families and college students", "positioning": "Affordable, cheerful custom cakes", "marketing_goal": "Increase celebration cake orders", "target_geography": "Kukatpally, Hyderabad"})
         create_product(1, {"name": "Cookies", "description": "Everyday cookies and gifting boxes", "category": "Cookies", "target_audience": "Families, students, and gift buyers", "positioning": "Affordable local treats for sharing", "marketing_goal": "Increase repeat visits", "target_geography": "Kukatpally, Hyderabad"})
+    clear_assistant_cache()
     return {"status": "reset"}
 
 
