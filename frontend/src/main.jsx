@@ -11,6 +11,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clipboard,
   Database,
@@ -85,11 +86,10 @@ const profileFields = [
 const primaryNav = [
   ['dashboard', 'Overview', Home],
   ['assistant', 'AI Assistant', Sparkles],
-  ['simulator', 'Customer Mind Simulator', Bot],
+  ['simulator', 'Idea Simulator', Bot],
   ['intelligence', 'Competitors', Users],
   ['trends', 'Trends', TrendingUp],
   ['analytics', 'Social Analytics', BarChart3],
-  ['strategy', 'Content Strategy', Lightbulb],
   ['memory', 'Memory', Database],
 ];
 
@@ -238,9 +238,6 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
           <h2>Good morning, {profile.name.split(' ')[0]}</h2>
           <p>Turn what you know into the next smart move.</p>
         </div>
-        <button className="primary" onClick={onGenerate}>
-          <Sparkles size={15} /> Generate today&apos;s post
-        </button>
       </div>
 
       <div className="stats">
@@ -867,87 +864,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
   );
 }
 
-function Strategy({ post, onGenerate, profile }) {
-  const [caption, setCaption] = useState('');
-  const [check, setCheck] = useState(null);
 
-  return (
-    <>
-      <div className="page-heading">
-        <div>
-          <h2>Content Strategy</h2>
-          <p>Campaigns and copy grounded in what has worked for {profile?.name || 'your business'}.</p>
-        </div>
-        <button className="primary" onClick={onGenerate}>
-          <Sparkles size={16} /> Generate campaign
-        </button>
-      </div>
-
-      <div className="two-col">
-        <Card>
-          <div className="card-heading">
-            <h3>Post idea generator</h3>
-            <FileText size={18} color="#635BFF" />
-          </div>
-          {post ? (
-            <>
-              <p className="generated-copy">{post.caption}</p>
-              <div className="post-meta">
-                {post.hashtags?.join(' ')}
-                <br />
-                Best time: {post.best_posting_time}
-              </div>
-              <div className="card-actions">
-                <CopyButton text={`${post.caption} ${post.hashtags?.join(' ')}`} />
-                <span className="muted">{post.why_it_works}</span>
-              </div>
-            </>
-          ) : (
-            <Empty
-              text="Generate a post to get a copy-ready idea."
-              action="Generate now"
-              onClick={onGenerate}
-            />
-          )}
-        </Card>
-
-        <Card>
-          <div className="card-heading">
-            <h3>Mistake detector</h3>
-            <Check size={18} color="#635BFF" />
-          </div>
-          <textarea
-            value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            placeholder="Paste a caption to check"
-          />
-          <button
-            className="primary"
-            onClick={async () =>
-              setCheck(
-                await request('/check-post', {
-                  method: 'POST',
-                  body: JSON.stringify({ business_id: 1, caption }),
-                })
-              )
-            }
-          >
-            Check caption
-          </button>
-          {check && (
-            <div className="check-result" style={{ marginTop: 14 }}>
-              <b>{check.issues.join(' · ')}</b>
-              <p style={{ margin: 0 }}>{check.improved_caption}</p>
-              <div>
-                <CopyButton text={check.improved_caption} />
-              </div>
-            </div>
-          )}
-        </Card>
-      </div>
-    </>
-  );
-}
 
 function normalizeTrendSeed(value, fallback = 'embroidery') {
   const words = String(value || '').trim().split(/\s+/).filter(Boolean);
@@ -964,26 +881,32 @@ function Trends({ product, searchQuery, onSearchChange }) {
   const [error, setError] = useState('');
   const [topicLimit, setTopicLimit] = useState(10);
   const [keywordLimit, setKeywordLimit] = useState(10);
+  const [activeSeriesIndex, setActiveSeriesIndex] = useState(0);
 
   const loadTrends = async () => {
     setLoading(true);
     setError('');
     try {
+      const payload = {
+        business_id: 1,
+        product_id: null,
+        seed_topic: 'embroidery designs',
+        granularity,
+        range_days: Number(range),
+        include_research: true,
+        include_topic_discovery: false,
+        include_youtube: true,
+        include_web_research: false,
+        include_ai_insights: false,
+      };
+      console.log('Request payload:', payload);
       const data = await request('/trends/intelligence', {
         method: 'POST',
-        body: JSON.stringify({
-          business_id: 1,
-          product_id: product?.id || null,
-          seed_topic: normalizeTrendSeed(searchQuery || product?.name),
-          granularity,
-          range_days: Number(range),
-          include_research: true,
-          include_topic_discovery: false,
-          include_youtube: true,
-          include_web_research: false,
-          include_ai_insights: false,
-        }),
+        body: JSON.stringify(payload),
       });
+      console.log('API Response keys:', Object.keys(data));
+      console.log('related_topics_breakdown:', data.related_topics_breakdown?.length, 'items');
+      console.log('related_queries:', data.related_queries?.length, 'items');
       setIntel(data);
     } catch (err) {
       setError(err?.message || 'Unable to load trend data.');
@@ -1017,8 +940,33 @@ function Trends({ product, searchQuery, onSearchChange }) {
   const videos = [...(intel?.youtube?.most_viewed || []), ...(intel?.youtube?.recent_relevant || [])]
     .filter((video, index, all) => video.video_id && all.findIndex((item) => item.video_id === video.video_id) === index)
     .slice(0, 10);
+  
+  // Debug logging
+  if (intel && !loading) {
+    console.log('Trends Debug:', {
+      topics_count: topics.length,
+      keywords_count: keywords.length,
+      videos_count: videos.length,
+      sample_topic: topics[0],
+      sample_keyword: keywords[0],
+      sample_video: videos[0]
+    });
+  }
   const topicSeries = [...new Set(series.flatMap((row) => Object.keys(row).filter((key) => key !== 'date')))];
   const colors = ['#635BFF', '#10B981', '#F59E0B', '#EC4899', '#0EA5E9'];
+  const activeTopic = topicSeries[activeSeriesIndex] || topicSeries[0];
+  
+  const nextSeries = () => {
+    if (activeSeriesIndex < topicSeries.length - 1) {
+      setActiveSeriesIndex(activeSeriesIndex + 1);
+    }
+  };
+  
+  const prevSeries = () => {
+    if (activeSeriesIndex > 0) {
+      setActiveSeriesIndex(activeSeriesIndex - 1);
+    }
+  };
 
   const openTopic = (name) => {
     onSearchChange?.(name);
@@ -1059,20 +1007,31 @@ function Trends({ product, searchQuery, onSearchChange }) {
           </div>
         </div>
         {loading ? <div className="loading">Loading verified search-interest observations...</div> : series.length ? (
-          <div className="trend-chart" style={{ height: 340 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={series} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
-                <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" />
-                <XAxis dataKey="date" tick={{ fill: '#64748B', fontSize: 12 }} />
-                <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} tick={{ fill: '#64748B', fontSize: 12 }} />
-                <Tooltip formatter={(value) => [`${value} / 100`, 'Interest index']} labelFormatter={(label) => `Date: ${label}`} />
-                <Legend />
-                {topicSeries.slice(0, 5).map((topic, index) => (
-                  <Line key={topic} type="monotone" dataKey={topic} stroke={colors[index % colors.length]} strokeWidth={2} dot={{ r: 3 }} connectNulls={false} />
-                ))}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 20px 10px', gap: 12 }}>
+              <button type="button" className="icon-button" onClick={prevSeries} disabled={activeSeriesIndex === 0} style={{ opacity: activeSeriesIndex === 0 ? 0.3 : 1 }}>
+                <ChevronLeft size={20} />
+              </button>
+              <div style={{ flex: 1, textAlign: 'center' }}>
+                <strong style={{ fontSize: 14 }}>{activeTopic}</strong>
+                <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>{activeSeriesIndex + 1} of {topicSeries.length}</p>
+              </div>
+              <button type="button" className="icon-button" onClick={nextSeries} disabled={activeSeriesIndex === topicSeries.length - 1} style={{ opacity: activeSeriesIndex === topicSeries.length - 1 ? 0.3 : 1 }}>
+                <ChevronRight size={20} />
+              </button>
+            </div>
+            <div className="trend-chart" style={{ height: 340 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={series} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                  <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" />
+                  <XAxis dataKey="date" tick={{ fill: '#64748B', fontSize: 12 }} />
+                  <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} tick={{ fill: '#64748B', fontSize: 12 }} />
+                  <Tooltip formatter={(value) => [`${value} / 100`, 'Interest index']} labelFormatter={(label) => `Date: ${label}`} />
+                  <Line type="monotone" dataKey={activeTopic} stroke={colors[0]} strokeWidth={2} dot={{ r: 4 }} connectNulls={false} name={activeTopic} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </>
         ) : <Empty text="No verified SerpApi historical observations are available for this date range yet." />}
       </Card>
 
@@ -2497,7 +2456,7 @@ function CustomerSimulator({ profile, product }) {
     <div className="stack">
       <div className="page-heading">
         <div>
-          <h2>Customer Mind Simulator</h2>
+          <h2>Idea Simulator</h2>
           <p>
             Test product positioning with hypothetical customer perspectives for{' '}
             {product?.name || profile?.name || 'your product'}.
@@ -3671,21 +3630,6 @@ function App() {
           </div>
 
           <div className="top-actions">
-            <span className="mode-badge">
-              <i /> Demo data
-            </span>
-            <span className="mode-badge local">
-              <i /> Local memory
-            </span>
-            <button
-              className="icon-button"
-              aria-label="Notifications"
-              onClick={() => selectPage('trends')}
-              title="View market trends"
-            >
-              <Bell size={18} />
-              <span className="notif-dot" />
-            </button>
             <div className="avatar-badge" title={`${profile.name} (${profile.location})`}>
               {initials}
             </div>
@@ -3724,9 +3668,7 @@ function App() {
               onClear={clearProductPosts}
             />
           )}
-          {page === 'strategy' && (
-            <Strategy key={activeProduct?.id || 'none'} post={post} onGenerate={generate} profile={profile} />
-          )}
+
           {page === 'assistant' && <Assistant key={activeProduct?.id || 'none'} product={activeProduct} />}
           {page === 'simulator' && (
             <CustomerSimulator key={activeProduct?.id || 'none'} profile={profile} product={activeProduct} />
