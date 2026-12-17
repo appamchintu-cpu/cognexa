@@ -785,7 +785,8 @@ select:focus-visible {
 /* Trending Topics List */
 .topic-list {
   display: grid;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
 }
 
 .topic-row {
@@ -795,6 +796,7 @@ select:focus-visible {
   gap: 12px;
   padding: 10px 4px;
   border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
 }
 
 .topic-row:last-child {
@@ -805,7 +807,9 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 11px;
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .rank-badge {

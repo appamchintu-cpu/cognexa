@@ -769,7 +769,7 @@ function Trends({ product, searchQuery, onSearchChange }) {
   const cleanSnippet = (text) =>
     String(text || '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/[#*_`>]+/g, ' ')
+      .replace(/[#*_`~>]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 140);
