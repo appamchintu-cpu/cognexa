@@ -1544,15 +1544,16 @@ label {
 }
 
 .chart-tooltip {
-  background: var(--surface);
+  background: #ffffff;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
   font-size: 0.8rem;
-  color: var(--text);
+  color: var(--ink);
   box-shadow: var(--shadow-elevated);
   display: grid;
   gap: 3px;
+  opacity: 1;
 }
 
 .analytics-charts-grid,
@@ -1572,11 +1573,11 @@ label {
 
 .evidence-chip {
   font-size: 0.75rem;
-  background: var(--surface-muted);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   padding: 3px 10px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .recommended-action {
@@ -1584,7 +1585,7 @@ label {
   padding: 9px 12px;
   border-radius: var(--radius-sm);
   background: var(--accent-soft);
-  color: var(--text);
+  color: var(--ink);
   font-size: 0.84rem;
   line-height: 1.4;
 }
@@ -1593,8 +1594,8 @@ label {
   display: inline-block;
   margin-top: 6px;
   font-size: 0.7rem;
-  color: var(--text-muted);
-  background: var(--surface-muted);
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
   border-radius: 999px;
   padding: 2px 8px;
 }
