@@ -44,8 +44,13 @@ import {
 } from 'recharts';
 import './styles.css';
 import { validateCsvClient } from './csv.js';
+import { demoRequest } from './demoFallback.js';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const IS_STATIC_PAGES =
+  typeof window !== 'undefined' &&
+  window.location.hostname.endsWith('github.io') &&
+  API.includes('localhost');
 
 const profileFields = [
   ['name', 'Business name'],
@@ -69,10 +74,18 @@ const primaryNav = [
 ];
 
 async function request(path, options = {}) {
-  const response = await fetch(`${API}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
+  if (IS_STATIC_PAGES) {
+    return demoRequest(path, options);
+  }
+  let response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+  } catch {
+    return demoRequest(path, options);
+  }
   if (!response.ok) {
     const raw = await response.text();
     let message = raw || 'Request failed';
