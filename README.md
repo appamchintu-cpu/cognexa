@@ -221,6 +221,22 @@ All charts, buttons, navigation, icons, and focus rings updated to match the new
 
 Repository: https://github.com/appamchintu-cpu/cognexa
 
+## Built with Hindsight
+
+Cognexa uses [Hindsight](https://github.com/vectorize-io/hindsight) for agent memory, enabling the AI Assistant to retain business context, learn from past campaigns, and build on previous interactions instead of treating every question as new.
+
+**What Hindsight provides:**
+- **Retain**: Store business insights, campaign results, and product decisions in scoped memory banks
+- **Recall**: Retrieve relevant context when generating recommendations or answering questions
+- **Reflect**: Build on accumulated learning over time for increasingly relevant suggestions
+
+Each business and product maintains isolated memory banks (`cognexa_business_{id}_product_{id}`), ensuring recommendations are grounded in your specific context rather than generic advice.
+
+**Learn more about agent memory:**
+- [Hindsight Documentation](https://hindsight.vectorize.io/)
+- [What is Agent Memory?](https://vectorize.io/what-is-agent-memory)
+- [Hindsight GitHub Repository](https://github.com/vectorize-io/hindsight)
+
 ## Team
 
 Six students from CSE diploma, Hyderabad:
