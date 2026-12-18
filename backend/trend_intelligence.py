@@ -1162,7 +1162,7 @@ def _generate_consolidated_insights(
         {
             "role": "system",
             "content": (
-                "You are a MarketMind Trend Analyst. Always respond in English. Analyze ONLY the supplied retrieved evidence and active business/product context. "
+                "You are a Cognexa Trend Analyst. Always respond in English. Analyze ONLY the supplied retrieved evidence and active business/product context. "
                 "Do NOT invent statistics, percentages, or sources not present in the evidence. "
                 "Every insight and recommendation must cite supporting evidence titles/URLs from the input. "
                 "Return ONLY valid JSON matching:\n"

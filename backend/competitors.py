@@ -65,7 +65,7 @@ def _ai_curate_competitors(
     if not search_results:
         return []
     prompt = (
-        "You are MarketMind's local competitor research agent. "
+        "You are Cognexa's local competitor research agent. "
         "Given live Google Search results (titles, snippets, URLs), extract up to 5 real, relevant local competitors "
         "in the exact same business field and locality. "
         "Exclude the user's own business. Prefer actual shop/brand/studio names over generic listicle titles when possible, "

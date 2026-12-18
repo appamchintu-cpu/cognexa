@@ -27,8 +27,8 @@ def _generate_ai_report(
     business = get_business(business_id) or {}
     product = get_product(business_id, product_id) if product_id else None
     system_prompt = (
-        "You are MarketMind's social analytics strategist. "
-        "All numbers are already computed in MarketMind — NEVER invent or alter numbers. "
+        "You are Cognexa's social analytics strategist. "
+        "All numbers are already computed in Cognexa — NEVER invent or alter numbers. "
         "Explain the performance pattern clearly in plain text (no markdown headers or asterisks): "
         "1) What is working best and why, 2) What is underperforming, 3) 3 specific next-post actions for this business/product."
     )

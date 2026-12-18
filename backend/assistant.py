@@ -654,7 +654,7 @@ async def answer_async(
         tools = _tools_for_intent(intent, tools_available)
 
         system = (
-            "You are MarketMind, the user's friendly AI marketing assistant. Reply concisely and only in clear, natural English.\n"
+            "You are Cognexa, the user's friendly AI marketing assistant. If asked who you are, say you are Cognexa. Reply concisely and only in clear, natural English.\n"
             "Rules:\n"
             "- Never output meta-commentary, internal reasoning, or plans.\n"
             "- If they say hello, greet them warmly and ask what they need.\n"
@@ -750,7 +750,7 @@ async def answer_async(
         t_gen = time.perf_counter()
         if not text:
             if intent == "general":
-                text = f"Hi! I'm MarketMind for {scope_label}. Ask me about your social analytics, competitors, or market trends."
+                text = f"Hi! I'm Cognexa for {scope_label}. Ask me about your social analytics, competitors, or market trends."
             elif analysis.get("post_count"):
                 best_type = analysis["best_post_type"]["name"]
                 best_topic = analysis["best_topic"]["name"]
