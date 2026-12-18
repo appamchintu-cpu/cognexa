@@ -142,7 +142,16 @@ user_id -> business_id -> product_id -> bank_id
 
 Product listing is read-only. Products are created only through an explicit user submission. Product names must be non-blank and unique within a business; SQLite constraints and transactional checks protect against invalid or concurrent duplicate writes.
 
-## API highlights
+## API Access
+
+Cognexa provides a documented REST API for all major features. Users and developers can access and integrate these APIs directly:
+
+- **Swagger/OpenAPI docs:** [http://localhost:8000/docs](http://localhost:8000/docs) (after running locally)
+- **Online API base URL:** [https://sparkling-forgiveness-production-4c49d8d7.up.railway.app](https://sparkling-forgiveness-production-4c49d8d7.up.railway.app)
+- **API health:** `/health`
+- **Business/Product endpoints, Trends, Simulator, Assistant, Memory, and more available (see docs link above)**
+
+
 
 - `GET /health`
 - `GET /business/{business_id}`
