@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   ArrowRight,
   ArrowUp,
@@ -68,7 +70,7 @@ import './styles.css';
 import { validateCsvClient } from './csv.js';
 import { demoRequest } from './demoFallback.js';
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API = import.meta.env.VITE_API_URL || '';
 const IS_STATIC_PAGES =
   typeof window !== 'undefined' &&
   window.location.hostname.endsWith('github.io') &&
@@ -2227,7 +2229,13 @@ function Assistant({ product }) {
                   {item.role === 'assistant' ? <Bot size={15} /> : 'You'}
                 </div>
                 <div className="chat-message">
-                  <p>{item.text}</p>
+                  {item.role === 'assistant' ? (
+                    <div className="md-content">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
+                    </div>
+                  ) : (
+                    <p>{item.text}</p>
+                  )}
                   {item.timings?.total_ms != null && (
                     <span className="timing-pill">{Math.round(item.timings.total_ms)} ms</span>
                   )}

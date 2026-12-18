@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import Body, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
 from .db import DEFAULT, FIELDS, ensure_default, get_business, path, save_business
@@ -1120,3 +1121,10 @@ def update_business(business_id: int, business: Business) -> dict[str, Any]:
     if not get_business(business_id):
         raise HTTPException(404, "Business not found")
     return save_business(business_id, business.model_dump())
+
+
+# Serve frontend static files (production only)
+import pathlib
+frontend_dist = pathlib.Path(__file__).parent.parent / "frontend" / "dist"
+if frontend_dist.is_dir():
+    app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
