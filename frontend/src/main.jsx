@@ -189,9 +189,9 @@ function Stat({ icon: Icon = TrendingUp, label, value, delta, detail }) {
 function BrandLogo() {
   return (
     <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-      <rect x="2" y="13" width="5" height="10" rx="2.5" fill="#635BFF" />
-      <rect x="10.5" y="7" width="5" height="16" rx="2.5" fill="#635BFF" />
-      <rect x="19" y="3" width="5" height="20" rx="2.5" fill="#5548E8" />
+      <rect x="2" y="13" width="5" height="10" rx="2.5" fill="#4A6FA5" />
+      <rect x="10.5" y="7" width="5" height="16" rx="2.5" fill="#14284B" />
+      <rect x="19" y="3" width="5" height="20" rx="2.5" fill="#D4A24C" />
     </svg>
   );
 }
@@ -264,18 +264,18 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
             <div style={{ width: '100%', height: 240 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={overviewSeries} margin={{ top: 10, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                   <XAxis
                     dataKey="shortLabel"
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={{ stroke: '#CBD5E1' }}
+                    tick={{ fontSize: 11, fill: '#5D6B82' }}
+                    axisLine={{ stroke: '#DAE0EA' }}
                     tickLine={false}
                     interval="preserveStartEnd"
                   />
                   <YAxis
                     width={44}
                     tickFormatter={formatCompactNumber}
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: '#5D6B82' }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -293,7 +293,7 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
                       );
                     }}
                   />
-                  <Bar dataKey="engagement" fill="#635BFF" radius={[6, 6, 0, 0]} maxBarSize={38} />
+                  <Bar dataKey="engagement" fill="#4A6FA5" radius={[6, 6, 0, 0]} maxBarSize={38} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -319,17 +319,17 @@ function Dashboard({ profile, posts, analysis, onGenerate, onNavigate }) {
             <div style={{ width: '100%', height: 170, marginBottom: 12 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={formatData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                   <XAxis
                     dataKey="name"
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={{ stroke: '#CBD5E1' }}
+                    tick={{ fontSize: 11, fill: '#5D6B82' }}
+                    axisLine={{ stroke: '#DAE0EA' }}
                     tickLine={false}
                   />
                   <YAxis
                     width={44}
                     tickFormatter={formatCompactNumber}
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: '#5D6B82' }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -609,7 +609,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
       <div className="page-heading">
         <div>
           <h2>Social Analytics</h2>
-          <p>Numbers are computed in MarketMind; AI only explains the pattern.</p>
+          <p>Numbers are computed in Cognexa; AI only explains the pattern.</p>
         </div>
         <button className="primary" disabled={analyzing} onClick={handleAnalyze}>
           <BarChart3 size={16} /> {analyzing ? 'Analyzing…' : 'Analyze performance'}
@@ -665,7 +665,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
               <h3>Generated insight</h3>
               {analysis?.ai_generated && <span className="pill">AI report</span>}
             </div>
-            <Lightbulb size={18} color="#635BFF" />
+            <Lightbulb size={18} color="#4A6FA5" />
           </div>
           {analysis ? (
             <>
@@ -706,12 +706,12 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
           engagement_rate: false,
         };
         const metricSpecs = [
-          { key: 'likes', title: 'Likes', kind: 'bar', color: '#635BFF', formatter: formatCompactNumber },
+          { key: 'likes', title: 'Likes', kind: 'bar', color: '#4A6FA5', formatter: formatCompactNumber },
           { key: 'comments', title: 'Comments', kind: 'line', color: '#0EA5E9', formatter: formatCompactNumber },
-          { key: 'shares', title: 'Shares', kind: 'bar', color: '#8B5CF6', formatter: formatCompactNumber },
-          { key: 'engagement_rate', title: 'Engagement Rate', kind: 'area', color: '#10B981', formatter: formatPercent },
+          { key: 'shares', title: 'Shares', kind: 'bar', color: '#D4A24C', formatter: formatCompactNumber },
+          { key: 'engagement_rate', title: 'Engagement rate', kind: 'line', color: '#10B981', formatter: formatPercent },
           { key: 'reach', title: 'Reach', kind: 'area', color: '#F59E0B', formatter: formatCompactNumber },
-          { key: 'impressions', title: 'Impressions', kind: 'bar', color: '#EC4899', formatter: formatCompactNumber },
+          { key: 'impressions', title: 'Impressions', kind: 'bar', color: '#14284B', formatter: formatCompactNumber },
         ];
         const supported = metricSpecs.filter((m) => avail[m.key]);
         const unsupported = metricSpecs.filter((m) => !avail[m.key]);
@@ -730,7 +730,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
                       <ResponsiveContainer width="100%" height="100%">
                         {metric.kind === 'line' ? (
                           <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                             <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
                             <YAxis width={46} tickFormatter={metric.formatter} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
                             <Tooltip formatter={(v) => [metric.formatter(v), metric.title]} />
@@ -738,7 +738,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
                           </LineChart>
                         ) : metric.kind === 'area' ? (
                           <AreaChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                             <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
                             <YAxis width={46} tickFormatter={metric.formatter} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
                             <Tooltip formatter={(v) => [metric.formatter(v), metric.title]} />
@@ -746,7 +746,7 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
                           </AreaChart>
                         ) : (
                           <BarChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                             <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
                             <YAxis width={46} tickFormatter={metric.formatter} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
                             <Tooltip formatter={(v) => [metric.formatter(v), metric.title]} />
@@ -791,19 +791,19 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
                   <ResponsiveContainer width="100%" height="100%">
                     {ins.chart_type === 'line' ? (
                       <LineChart data={ins.chart_data} margin={{ top: 6, right: 10, left: 0, bottom: 2 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                         <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
                         <YAxis width={38} tickFormatter={formatCompactNumber} tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
                         <Tooltip formatter={(v) => [Number(v).toLocaleString(), 'Value']} />
-                        <Line type="monotone" dataKey="value" stroke="#635BFF" strokeWidth={2} dot={{ r: 3 }} />
+                        <Line type="monotone" dataKey="value" stroke="#4A6FA5" strokeWidth={2} dot={{ r: 3 }} />
                       </LineChart>
                     ) : (
                       <BarChart data={ins.chart_data} margin={{ top: 6, right: 10, left: 0, bottom: 2 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#DAE0EA" />
                         <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
                         <YAxis width={38} tickFormatter={formatCompactNumber} tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
                         <Tooltip formatter={(v) => [Number(v).toLocaleString(), 'Value']} />
-                        <Bar dataKey="value" fill="#635BFF" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                        <Bar dataKey="value" fill="#4A6FA5" radius={[4, 4, 0, 0]} maxBarSize={32} />
                       </BarChart>
                     )}
                   </ResponsiveContainer>
@@ -1567,10 +1567,10 @@ function TrendsLegacy({ product }) {
                   <Area
                     type="monotone"
                     dataKey="value"
-                    stroke="#635BFF"
+                    stroke="#4A6FA5"
                     strokeWidth={2.5}
                     fill="url(#trendAreaGradient)"
-                    dot={{ r: 3.5, fill: '#FFFFFF', stroke: '#635BFF', strokeWidth: 2 }}
+                    dot={{ r: 3.5, fill: '#FFFFFF', stroke: '#4A6FA5', strokeWidth: 2 }}
                     activeDot={{ r: 5.5, fill: '#635BFF', stroke: '#FFFFFF', strokeWidth: 2 }}
                   />
                 </AreaChart>
@@ -2271,7 +2271,7 @@ function Assistant({ product }) {
             </button>
           </div>
           <small className="chat-disclaimer">
-            Answers use the selected product and stored MarketMind context.
+            Answers use the selected product and stored Cognexa context.
           </small>
         </Card>
       </section>
@@ -2299,7 +2299,7 @@ function Assistant({ product }) {
             <div className="research-state">
               <RefreshCw className="spin" size={20} />
               <b>Researching…</b>
-              <span>Loading scoped records from MarketMind.</span>
+              <span>Loading scoped records from Cognexa.</span>
             </div>
           ) : research.error ? (
             <div className="research-state">
@@ -2437,7 +2437,7 @@ function Assistant({ product }) {
           ) : (
             <div className="research-state">
               <b>No competitor records found</b>
-              <span>MarketMind has no stored product-scoped competitor records to show.</span>
+              <span>Cognexa has no stored product-scoped competitor records to show.</span>
             </div>
           )}
         </aside>
@@ -2549,7 +2549,7 @@ function CustomerSimulator({ profile, product }) {
             <span className="kicker">Product Input</span>
             <h3>Describe the product to simulate</h3>
           </div>
-          <Bot size={18} color="#635BFF" />
+          <Bot size={18} color="#4A6FA5" />
         </div>
         <form onSubmit={submitSimulation} className="stack">
           <div className="form-grid">
@@ -2799,7 +2799,7 @@ function MemoryPage({ profile, analysis, product }) {
       <div className="page-heading">
         <div>
           <h2>Memory</h2>
-          <p>Everything MarketMind uses is visible and reviewable.</p>
+          <p>Everything Cognexa uses is visible and reviewable.</p>
         </div>
       </div>
 
@@ -2807,7 +2807,7 @@ function MemoryPage({ profile, analysis, product }) {
         <Card>
           <div className="card-heading">
             <h3>Business profile</h3>
-            <Database size={18} color="#635BFF" />
+            <Database size={18} color="#4A6FA5" />
           </div>
           {profileFields.map(([key, label]) => (
             <div className="memory-row" key={key}>
@@ -2820,7 +2820,7 @@ function MemoryPage({ profile, analysis, product }) {
         <Card>
           <div className="card-heading">
             <h3>Remembered insight</h3>
-            <Lightbulb size={18} color="#635BFF" />
+            <Lightbulb size={18} color="#4A6FA5" />
           </div>
           <p className="insight">
             {analysis?.summary || 'Run analysis to add your first performance memory.'}
@@ -2970,7 +2970,7 @@ function AIConfig() {
         <Bot size={18} color="#635BFF" />
       </div>
       <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
-        Use any OpenAI-compatible provider. The API key stays on the MarketMind server and is never sent to React.
+        Use any OpenAI-compatible provider. The API key stays on the Cognexa server and is never sent to React.
       </p>
       <form onSubmit={save}>
         <div className="form-grid">
@@ -3078,7 +3078,7 @@ function ApiConnectionsCard() {
           <span className="kicker">External services</span>
           <h3>API Credentials</h3>
         </div>
-        <Key size={18} color="#635BFF" />
+        <Key size={18} color="#4A6FA5" />
       </div>
       <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
         Configure external API keys for Trends, YouTube, and Memory services. Keys are stored securely on the backend.
@@ -3191,7 +3191,7 @@ function ProductsManager({ products, activeProduct, onCreateAndActivate, onActiv
           <span className="kicker">Product workspaces</span>
           <h3>Manage products</h3>
         </div>
-        <Box size={18} color="#635BFF" />
+        <Box size={18} color="#4A6FA5" />
       </div>
       <p className="muted" style={{ marginTop: 0, marginBottom: 14 }}>
         Each product keeps isolated posts, trends, competitors, and AI memory. Active:{' '}
@@ -3351,7 +3351,7 @@ function TrendProvidersCard() {
           <span className="kicker">External Data Sources</span>
           <h3>Trend Intelligence Providers</h3>
         </div>
-        <TrendingUp size={18} color="#635BFF" />
+        <TrendingUp size={18} color="#4A6FA5" />
       </div>
       <div className="stack" style={{ gap: 8 }}>
         {providers.map((p) => (
@@ -3604,7 +3604,7 @@ function App() {
   }, []);
 
   if (!profile) {
-    return <div className="loading-screen">Loading MarketMind…</div>;
+    return <div className="loading-screen">Loading Cognexa…</div>;
   }
 
   const generate = async () => {
@@ -3731,7 +3731,7 @@ function App() {
             <span className="brand-mark">
               <BrandLogo />
             </span>
-            <span>MarketMind</span>
+            <span>Cognexa</span>
           </div>
           <button
             className="icon-button sidebar-close"

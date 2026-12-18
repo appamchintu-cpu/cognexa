@@ -1,28 +1,38 @@
-/* MarketMind · Clean White & Lavender/Purple SaaS Design System */
+/* Cognexa · Midnight Sapphire Design System */
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 
 :root {
-  --bg-canvas: #F8F9FC;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #F3F4F8;
-  --bg-lavender: #F2F0FF;
-  --bg-lavender-soft: #F8F7FF;
-  --bg-periwinkle: #EEF0FF;
+  --primary: #14284B;
+  --primary-hover: #0E1D38;
+  --secondary: #4A6FA5;
+  --bg: #E1F5FE;
+  --surface: #FFFFFF;
+  --accent: #D4A24C;
+  --text: #111A2B;
+  --muted: #5D6B82;
+  --border: #DAE0EA;
+  --on-primary: #FFFFFF;
 
-  --border: #EAECF0;
-  --border-subtle: #EEF0F6;
-  --border-lavender: #EAE8FA;
+  /* Legacy mappings for compatibility */
+  --bg-canvas: var(--bg);
+  --bg-surface: var(--surface);
+  --bg-subtle: #E8ECF3;
+  --bg-lavender: rgba(74, 111, 165, 0.08);
+  --bg-lavender-soft: rgba(74, 111, 165, 0.05);
+  --bg-periwinkle: rgba(74, 111, 165, 0.12);
 
-  --ink: #0F172A;
-  --ink-secondary: #475569;
-  --ink-muted: #64748B;
-  --ink-soft: #94A3B8;
+  --border-subtle: var(--border);
+  --border-lavender: rgba(74, 111, 165, 0.2);
 
-  --accent: #635BFF;
-  --accent-hover: #5548E8;
-  --accent-text: #5B4FE8;
-  --accent-soft: #EEEEFD;
-  --accent-ring: rgba(99, 91, 255, 0.16);
+  --ink: var(--text);
+  --ink-secondary: var(--muted);
+  --ink-muted: #7A8BA3;
+  --ink-soft: #97A5B8;
+
+  --accent-hover: var(--primary-hover);
+  --accent-text: var(--primary);
+  --accent-soft: rgba(20, 40, 75, 0.05);
+  --accent-ring: rgba(212, 162, 76, 0.25);
 
   --mint-bg: #E6F9F0;
   --mint-text: #059669;
@@ -33,8 +43,8 @@
   --coral: #EF4444;
   --coral-soft: #FEF2F2;
 
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
-  --shadow-elevated: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-card: 0 1px 3px rgba(17, 26, 43, 0.04), 0 1px 2px rgba(17, 26, 43, 0.02);
+  --shadow-elevated: 0 8px 24px rgba(17, 26, 43, 0.08);
   --radius-card: 14px;
   --radius-md: 10px;
   --radius-sm: 8px;
@@ -80,8 +90,9 @@ a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 /* App Shell */
@@ -212,9 +223,11 @@ select:focus-visible {
 }
 
 .sidebar-nav button.active {
-  background: var(--bg-lavender);
-  color: var(--accent-text);
+  background: var(--bg-periwinkle);
+  color: var(--primary);
   font-weight: 600;
+  border-left: 2px solid var(--primary);
+  padding-left: 14px;
 }
 
 .sidebar-divider {
@@ -487,8 +500,8 @@ select:focus-visible {
   border: 0;
   border-radius: var(--radius-md);
   padding: 9px 15px;
-  color: #FFFFFF;
-  background: var(--accent);
+  color: var(--on-primary);
+  background: var(--primary);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
@@ -496,7 +509,7 @@ select:focus-visible {
 }
 
 .primary:hover {
-  background: var(--accent-hover);
+  background: var(--primary-hover);
 }
 
 .primary:disabled {
@@ -512,7 +525,7 @@ select:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 7px 12px;
-  color: var(--ink-secondary);
+  color: var(--primary);
   background: var(--bg-surface);
   font-size: 12.5px;
   font-weight: 500;
@@ -520,9 +533,9 @@ select:focus-visible {
 }
 
 .quiet-button:hover {
-  color: var(--ink);
-  border-color: #D0D5DD;
-  background: var(--bg-subtle);
+  color: var(--primary);
+  border-color: var(--border);
+  background: var(--accent-soft);
 }
 
 .range-select-wrap {
