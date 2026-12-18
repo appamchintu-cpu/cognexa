@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from . import api_keys
 from .ai_config import chat as ai_chat
 from .db import get_business, path as db_path
 from .memory import memory
@@ -38,7 +39,7 @@ SUGGESTED_TOPICS = [
 CACHE_TTLS = {
     "discovery": 3600,
     "tavily": 900,
-    "youtube": 1800,
+    "youtube": 43200,  # 12 hours - YouTube quota is expensive (100 units/call)
     "searchapi": 3600,
     "serpapi": 3600,
     "google_trends": 3600,
@@ -46,7 +47,7 @@ CACHE_TTLS = {
 
 
 def _read_env(name: str) -> str:
-    val = (os.getenv(name) or "").strip()
+    val = api_keys.get_credential(name).strip()
     if val:
         return val
     env_path = Path(__file__).resolve().parent.parent / ".env"
@@ -161,7 +162,7 @@ def _cache_key(user_id: str, business_id: int, product_id: int | None, provider:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _cache_get(key: str) -> Any | None:
+def _cache_get(key: str, ignore_expiry: bool = False) -> Any | None:
     ensure_tables()
     now = time.time()
     with sqlite3.connect(db_path(), timeout=10) as conn:
@@ -169,7 +170,9 @@ def _cache_get(key: str) -> Any | None:
             "SELECT payload_json, expires_at FROM trend_intel_cache WHERE cache_key = ?",
             (key,),
         ).fetchone()
-    if not row or float(row[1]) <= now:
+    if not row:
+        return None
+    if not ignore_expiry and float(row[1]) <= now:
         return None
     try:
         return json.loads(row[0])
@@ -831,42 +834,131 @@ def _store_observations(
     return inserted
 
 
+async def get_single_topic_timeseries(
+    user_id: str,
+    business_id: int,
+    product_id: int | None,
+    topic: str,
+    range_days: int,
+    granularity: str,
+    geo: str,
+    geo_scope: str,
+) -> dict[str, Any]:
+    """Lightweight 1-credit fetch: return cached or fresh TIMESERIES for one topic."""
+    ensure_tables()
+    
+    # Check if we already have data for this topic (seed_topic or related_topic)
+    series = await asyncio.to_thread(_aggregate_series, user_id, business_id, product_id, topic, granularity, range_days, check_related=True)
+    if series:
+        return {
+            "topic": topic,
+            "geography_scope": geo_scope,
+            "time_series": series,
+            "cached": True,
+        }
+    
+    # Not in DB - fetch from SerpApi (1 credit for TIMESERIES only)
+    api_key = _read_env("SERPAPI_API_KEY")
+    if not api_key:
+        raise RuntimeError("SerpApi not configured - cannot fetch new topic timeseries")
+    
+    try:
+        date_param = serpapi_provider.date_param(range_days)
+        params = serpapi_provider.build_params(topic, "TIMESERIES", geo, date_param, "en", api_key)
+        result = await asyncio.to_thread(serpapi_provider._call, params, api_key)
+        
+        # Normalize and store observations
+        timeline = serpapi_provider.normalize_timeseries(result, topic, geo_scope)
+        obs_to_store = [
+            {
+                "related_topic": pt["topic"],
+                "provider": "serpapi",
+                "metric_type": "relative_interest_index",
+                "metric_value": pt["value"],
+                "metric_label": "Relative search interest index (0-100)",
+                "period_start": pt["date"],
+                "period_end": pt["date"],
+                "metadata": {},
+            }
+            for pt in timeline
+        ]
+        await asyncio.to_thread(_store_observations, user_id, business_id, product_id, topic, obs_to_store, "weekly", geo_scope)
+        
+        series = await asyncio.to_thread(_aggregate_series, user_id, business_id, product_id, topic, granularity, range_days)
+        return {
+            "topic": topic,
+            "geography_scope": geo_scope,
+            "time_series": series,
+            "cached": False,
+        }
+    except SearchProviderError as exc:
+        # Catch all provider errors (429 rate limit, 400/403 bad request, etc) and return cached data
+        series = await asyncio.to_thread(_aggregate_series, user_id, business_id, product_id, topic, granularity, range_days, check_related=True)
+        return {
+            "topic": topic,
+            "geography_scope": geo_scope,
+            "time_series": series or [],
+            "cached": True,
+            "rate_limited": exc.status_code == 429,
+            "error": str(exc),
+        }
+
+
 def _aggregate_series(
     user_id: str,
     business_id: int,
     product_id: int | None,
     seed_topic: str,
     granularity: str,
+    range_days: int = 365,
+    check_related: bool = False,
 ) -> list[dict[str, Any]]:
     ensure_tables()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=range_days)).strftime("%Y-%m-%d")
     with sqlite3.connect(db_path(), timeout=10) as conn:
         conn.row_factory = sqlite3.Row
         prod_clause = "product_id = ?" if product_id is not None else "product_id IS NULL"
         base_params: tuple[Any, ...] = (
-            (user_id, business_id, product_id, seed_topic)
+            (user_id, business_id, product_id, seed_topic, cutoff)
             if product_id is not None
-            else (user_id, business_id, seed_topic)
+            else (user_id, business_id, seed_topic, cutoff)
         )
+        
+        # Check seed_topic first
         rows = conn.execute(
             f"""
             SELECT related_topic, period_start, metric_value, provider, metric_label, geography
             FROM trend_intel_observations
             WHERE user_id = ? AND business_id = ? AND {prod_clause} AND seed_topic = ?
-              AND granularity = 'weekly' AND metric_value IS NOT NULL
+              AND granularity = 'weekly' AND metric_value IS NOT NULL AND period_start >= ?
             ORDER BY period_start ASC
             """,
             base_params,
         ).fetchall()
+        
+        # If check_related enabled and no results, also check WHERE related_topic = ? (case-insensitive)
+        if not rows and check_related:
+            rows = conn.execute(
+                f"""
+                SELECT related_topic, period_start, metric_value, provider, metric_label, geography
+                FROM trend_intel_observations
+                WHERE user_id = ? AND business_id = ? AND {prod_clause} AND LOWER(related_topic) = LOWER(?)
+                  AND granularity = 'weekly' AND metric_value IS NOT NULL AND period_start >= ?
+                ORDER BY period_start ASC
+                """,
+                base_params,
+            ).fetchall()
+        
         if not rows and granularity != "weekly":
             rows = conn.execute(
                 f"""
                 SELECT related_topic, period_start, metric_value, provider, metric_label, geography
                 FROM trend_intel_observations
                 WHERE user_id = ? AND business_id = ? AND {prod_clause} AND seed_topic = ?
-                  AND granularity = ? AND metric_value IS NOT NULL
+                  AND granularity = ? AND metric_value IS NOT NULL AND period_start >= ?
                 ORDER BY period_start ASC
                 """,
-                (*base_params, granularity),
+                (*base_params[:-1], granularity, cutoff),
             ).fetchall()
 
     raw_list = [dict(r) for r in rows]
@@ -1166,16 +1258,25 @@ async def run_trend_intelligence(
         if cached:
             return cached
         try:
-            pub_after = (datetime.now(timezone.utc) - timedelta(days=max(range_days, 7))).isoformat().replace("+00:00", "Z")
-            mv, rr = await asyncio.gather(
-                asyncio.to_thread(youtube_provider.search_videos, f"{seed} {context.get('product_category', '')}".strip(), 6, "viewCount", None),
-                asyncio.to_thread(youtube_provider.search_videos, f"{seed} {geo}".strip(), 6, "date", pub_after),
+            # Only run viewCount search (100 quota units) - UI only displays most_viewed anyway
+            mv = await asyncio.to_thread(
+                youtube_provider.search_videos, 
+                f"{seed} {context.get('product_category', '')}".strip(), 
+                6, 
+                "viewCount", 
+                None
             )
             gaining = await asyncio.to_thread(_update_youtube_gaining, user_id, business_id, product_id, mv)
-            res = {"most_viewed": mv, "recent_relevant": rr, "gaining_attention": gaining}
+            res = {"most_viewed": mv, "recent_relevant": [], "gaining_attention": gaining}
             _cache_set(user_id, business_id, product_id, "youtube", ck, res, CACHE_TTLS["youtube"])
             return res
         except SearchProviderError as exc:
+            # On 429 rate limit, return stale cache if available (even if expired)
+            stale = _cache_get(ck, ignore_expiry=True)
+            if stale:
+                logger.info(f"YouTube 429 - returning stale cache for {seed}")
+                return stale
+            # Only show error if we have no data to return
             provider_errors["youtube"] = str(exc)
             return {"most_viewed": [], "recent_relevant": [], "gaining_attention": []}
 
@@ -1239,7 +1340,7 @@ async def run_trend_intelligence(
     ]
     await asyncio.to_thread(_store_observations, user_id, business_id, product_id, seed, obs_to_store, "weekly", geo_scope)
 
-    series_rows = await asyncio.to_thread(_aggregate_series, user_id, business_id, product_id, seed, gran)
+    series_rows = await asyncio.to_thread(_aggregate_series, user_id, business_id, product_id, seed, gran, range_days)
     serpapi_related = serpapi_res.get("related_queries", []) + serpapi_res.get("related_topics", [])
     related_topics, emerging_topics = _classify_related_topics(
         series_rows, serpapi_related, tavily_res.get("articles", [])

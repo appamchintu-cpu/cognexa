@@ -276,6 +276,13 @@ def chat_with_tools(
         with urllib.request.urlopen(request, timeout=45) as response:
             raw = response.read().decode()
         return _parse_chat_completion(raw)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        raise RuntimeError(f"AI provider HTTP {exc.code}: {detail or exc.reason}") from exc
     except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(f"AI provider request failed: {exc}") from exc
 
@@ -290,6 +297,13 @@ def chat(messages: list[dict[str, str]], temperature: float = 0.3) -> str | None
         with urllib.request.urlopen(request, timeout=45) as response:
             raw = response.read().decode()
         return _response_text(raw)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        raise RuntimeError(f"AI provider HTTP {exc.code}: {detail or exc.reason}") from exc
     except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, OSError) as exc:
         raise RuntimeError(f"AI provider request failed: {exc}") from exc
 

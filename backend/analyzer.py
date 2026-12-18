@@ -74,6 +74,7 @@ def _build_time_series(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for p in ordered:
         likes = int(p.get("likes") or 0)
         comments = int(p.get("comments") or 0)
+        views = int(p.get("views") or 0)
         shares = p.get("shares")
         reach = p.get("reach")
         impressions = p.get("impressions")
@@ -88,13 +89,64 @@ def _build_time_series(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "topic": p.get("topic"),
             "likes": likes,
             "comments": comments,
+            "views": views,
             "shares": shares,
             "reach": reach,
             "impressions": impressions,
             "engagement": int(p.get("engagement") or (likes + comments)),
             "engagement_rate": eng_rate,
+            "platform": p.get("platform", "manual"),
         })
     return series
+
+
+def _build_monthly_progress(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group posts by month and compute month-over-month changes."""
+    from collections import defaultdict
+    
+    monthly: dict[str, dict] = defaultdict(lambda: {"post_count": 0, "total_views": 0, "total_likes": 0, "total_comments": 0, "total_engagement": 0})
+    
+    for p in posts:
+        date_str = p.get("date", "")
+        if not date_str or len(date_str) < 7:
+            continue
+        month_key = date_str[:7]  # YYYY-MM
+        monthly[month_key]["post_count"] += 1
+        monthly[month_key]["total_views"] += int(p.get("views") or 0)
+        monthly[month_key]["total_likes"] += int(p.get("likes") or 0)
+        monthly[month_key]["total_comments"] += int(p.get("comments") or 0)
+        monthly[month_key]["total_engagement"] += int(p.get("engagement") or 0)
+    
+    # Sort by month and compute changes
+    sorted_months = sorted(monthly.items())
+    result = []
+    prev_month = None
+    
+    for month_key, data in sorted_months:
+        avg_engagement = round(data["total_engagement"] / data["post_count"], 2) if data["post_count"] > 0 else 0
+        avg_views = round(data["total_views"] / data["post_count"], 2) if data["post_count"] > 0 else 0
+        
+        entry = {
+            "month": month_key,
+            "post_count": data["post_count"],
+            "total_views": data["total_views"],
+            "average_views": avg_views,
+            "total_likes": data["total_likes"],
+            "total_comments": data["total_comments"],
+            "total_engagement": data["total_engagement"],
+            "average_engagement": avg_engagement,
+        }
+        
+        if prev_month:
+            views_change = round((data["total_views"] - prev_month["total_views"]) / prev_month["total_views"] * 100, 1) if prev_month["total_views"] > 0 else 0
+            engagement_change = round((data["total_engagement"] - prev_month["total_engagement"]) / prev_month["total_engagement"] * 100, 1) if prev_month["total_engagement"] > 0 else 0
+            entry["views_change_pct"] = views_change
+            entry["engagement_change_pct"] = engagement_change
+        
+        result.append(entry)
+        prev_month = data
+    
+    return result
 
 
 def _build_structured_insights(
@@ -179,9 +231,15 @@ def analyze_posts(business_id: int, product_id: int | None = None, include_ai: b
     best, worst = (max(posts, key=lambda post: post["engagement"]) if posts else None), (min(posts, key=lambda post: post["engagement"]) if posts else None)
     summary = "No posts have been logged yet. Add posts or import a CSV to start learning." if not posts else f"{by_type[0]['name']} posts averaged {by_type[0]['average_engagement']} engagements, while the {by_topic[0]['name']} topic averaged {by_topic[0]['average_engagement']}. The overall average was {average}. Use the stronger pattern in the next campaign."
     series = _build_time_series(posts)
+    monthly_progress = _build_monthly_progress(posts)
+    
+    total_views = sum(int(p.get("views") or 0) for p in posts)
+    average_views = round(total_views / len(posts), 2) if posts else 0
+    
     metrics_availability = {
         "likes": bool(posts),
         "comments": bool(posts),
+        "views": any(p.get("views") is not None and p.get("views") > 0 for p in posts),
         "shares": any(p.get("shares") is not None for p in posts),
         "reach": any(isinstance(p.get("reach"), (int, float)) and p.get("reach") > 0 for p in posts),
         "impressions": any(isinstance(p.get("impressions"), (int, float)) and p.get("impressions") > 0 for p in posts),
@@ -191,6 +249,8 @@ def analyze_posts(business_id: int, product_id: int | None = None, include_ai: b
     result: dict[str, Any] = {
         "product_id": product_id,
         "post_count": len(posts),
+        "total_views": total_views,
+        "average_views": average_views,
         "average_engagement": average,
         "by_post_type": by_type,
         "by_topic": by_topic,
@@ -200,6 +260,7 @@ def analyze_posts(business_id: int, product_id: int | None = None, include_ai: b
         "best_topic": by_topic[0] if by_topic else None,
         "summary": summary,
         "time_series": series,
+        "monthly_progress": monthly_progress,
         "metrics_availability": metrics_availability,
         "insights": insights,
     }
@@ -209,7 +270,7 @@ def analyze_posts(business_id: int, product_id: int | None = None, include_ai: b
     if ai_error:
         result["ai_error"] = ai_error
     if ai_report:
-        memory.retain_for_scope(
+        memory.safe_retain_for_scope(
             business_id,
             product_id,
             f"Performance insight: {ai_report}",

@@ -27,7 +27,7 @@ def discover_creators(business_id: int) -> list[dict[str, Any]]:
             if sample["name"] not in existing and sample["name"] not in dismissed:
                 db.execute("INSERT INTO creators(business_id, name, platform, public_link, audience_size, content_themes, relevance_score, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (business_id, *[sample[key] for key in ("name", "platform", "public_link", "audience_size", "content_themes", "relevance_score", "reason")]))
         rows = [dict(row) for row in db.execute("SELECT * FROM creators WHERE business_id = ? AND dismissed = 0 ORDER BY relevance_score DESC", (business_id,)).fetchall()]
-    memory.retain(f"business-{business_id}", "Creator discovery completed using public profiles only")
+    memory.safe_retain(f"business-{business_id}", "Creator discovery completed using public profiles only")
     return rows
 
 
@@ -36,7 +36,7 @@ def dismiss_creator(creator_id: int, business_id: int) -> bool:
     with connect() as db:
         cursor = db.execute("UPDATE creators SET dismissed = 1 WHERE id = ? AND business_id = ?", (creator_id, business_id))
     if cursor.rowcount:
-        memory.retain(f"business-{business_id}", f"Dismissed creator {creator_id}; exclude from future discovery")
+        memory.safe_retain(f"business-{business_id}", f"Dismissed creator {creator_id}; exclude from future discovery")
     return cursor.rowcount == 1
 
 

@@ -13,6 +13,7 @@ from .db import DEFAULT, FIELDS, ensure_default, get_business, path, save_busine
 from .demo_seed import seed_demo
 from .generator import generate_post
 from .ai_config import get_config, save_config, status as ai_status
+from . import api_keys
 from .analyzer import analyze_posts
 from .competitors import add_competitor, discover_competitors, discover_competitors_async, list_competitors, remove_competitor, research_competitor
 from .creators import discover_creators, dismiss_creator, save_creator
@@ -43,7 +44,7 @@ from .recommendations import learn, link_post, update_status
 from .trends import add_observation, get_trends
 
 app = FastAPI(title="MarketMind", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
 
 
 class GeneratePostRequest(BaseModel):
@@ -60,6 +61,9 @@ class PostRequest(BaseModel):
     topic: str
     likes: int = 0
     comments: int = 0
+    shares: int | None = None
+    reach: int | None = None
+    impressions: int | None = None
     date: str
 
 
@@ -198,6 +202,36 @@ def read_ai_config() -> dict[str, Any]:
 @app.put("/ai/config")
 def update_ai_config(config: dict[str, str]) -> dict[str, Any]:
     return save_config(config)
+
+
+@app.get("/settings/api-keys")
+def read_api_keys() -> dict[str, Any]:
+    """Get masked status of all API credentials."""
+    masked = api_keys.get_masked_credentials()
+    statuses = get_provider_statuses()
+    return {
+        "credentials": masked,
+        "providers": statuses,
+    }
+
+
+@app.put("/settings/api-keys")
+def update_api_keys(payload: dict[str, str]) -> dict[str, Any]:
+    """Save API credentials and reload provider configs."""
+    # Save to SQLite
+    masked = api_keys.save_credentials(payload)
+    
+    # Reload all provider configs
+    memory.reload_config()
+    search_service.reload_config()
+    
+    # Return updated status
+    statuses = get_provider_statuses()
+    return {
+        "credentials": masked,
+        "providers": statuses,
+        "message": "API credentials updated successfully",
+    }
 
 
 @app.post("/generate-post")
@@ -400,9 +434,49 @@ class TrendIntelligenceRequest(BaseModel):
     include_ai_insights: bool = True
 
 
+class TrendTimeseriesRequest(BaseModel):
+    business_id: int = 1
+    product_id: int | None = None
+    topic: str
+    range_days: int = 30
+    granularity: str = "weekly"
+
+
 @app.get("/trends/providers")
 def trends_providers_route() -> dict[str, Any]:
     return {"providers": get_provider_statuses()}
+
+
+@app.post("/trends/timeseries")
+async def fetch_topic_timeseries(request: TrendTimeseriesRequest) -> dict[str, Any]:
+    """Lightweight 1-credit endpoint: fetch or return cached timeseries for a single topic."""
+    from .trend_intelligence import get_single_topic_timeseries, serpapi_provider
+    from .db import get_business
+    
+    profile = get_business(request.business_id)
+    if not profile:
+        raise HTTPException(404, "Business not found")
+    
+    context = {
+        "target_market": profile.get("location", ""),
+        "business_locality": profile.get("location", ""),
+    }
+    geo_ctx = serpapi_provider.resolve_geo_context(context)
+    
+    try:
+        result = await get_single_topic_timeseries(
+            user_id="default",
+            business_id=request.business_id,
+            product_id=request.product_id,
+            topic=request.topic,
+            range_days=request.range_days,
+            granularity=request.granularity,
+            geo=geo_ctx["geo"],
+            geo_scope=geo_ctx["geography_scope"],
+        )
+        return result
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
 
 
 @app.post("/trends/discover")
@@ -799,6 +873,10 @@ def learn_route(request: AnalyzeRequest) -> dict[str, Any]:
 def analyze(request: AnalyzeRequest) -> dict[str, Any]:
     if not get_business(request.business_id):
         raise HTTPException(404, "Business not found")
+    if request.product_id is not None:
+        from .scope import ensure_product
+        if not ensure_product(request.business_id, request.product_id):
+            raise HTTPException(404, "Product not found")
     return analyze_posts(request.business_id, request.product_id, include_ai=request.include_ai)
 
 
@@ -806,7 +884,10 @@ def analyze(request: AnalyzeRequest) -> dict[str, Any]:
 def create_tracked_post(request: PostRequest) -> dict[str, Any]:
     if not get_business(request.business_id):
         raise HTTPException(404, "Business not found")
-    created = add_post(request.business_id, request.model_dump())
+    try:
+        created = add_post(request.business_id, request.model_dump())
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
     clear_assistant_cache()
     return created
 
@@ -854,11 +935,111 @@ def social_connectors() -> dict[str, str]:
     return {"default": "CSV import", "youtube": "OAuth adapter placeholder", "instagram": "Instagram Graph API requires a business account and app review"}
 
 
+@app.post("/connectors/youtube/connect")
+async def youtube_connect(request: dict[str, Any]) -> dict[str, Any]:
+    """Connect a YouTube channel and trigger initial sync."""
+    from .connectors.youtube import fetch_channel_data, save_connection, fetch_recent_videos, upsert_videos_as_posts
+    from .analyzer import analyze_posts
+    from .scope import get_business, ensure_product
+    
+    business_id = request.get("business_id", 1)
+    product_id = request.get("product_id")
+    channel_url_or_handle = request.get("channel_url_or_handle", "")
+    
+    if not get_business(business_id):
+        raise HTTPException(404, "Business not found")
+    
+    if product_id:
+        ensure_product(business_id, product_id)
+    
+    if not channel_url_or_handle:
+        raise HTTPException(400, "channel_url_or_handle required")
+    
+    try:
+        channel_data = await fetch_channel_data(channel_url_or_handle)
+        save_connection(business_id, product_id, channel_data)
+        videos = await fetch_recent_videos(channel_data["uploads_playlist_id"], max_results=50)
+        upserted = upsert_videos_as_posts(business_id, product_id, videos)
+        
+        # Analyze and retain summary
+        analysis = analyze_posts(business_id, product_id, include_ai=False)
+        monthly = analysis.get("monthly_progress", [])
+        summary_parts = [f"YouTube connected: {channel_data['channel_handle']}, {upserted} videos synced"]
+        if monthly:
+            latest = monthly[-1]
+            summary_parts.append(f"Latest month {latest['month']}: {latest['total_views']} views, {latest['average_engagement']:.1f} avg engagement")
+        
+        memory.safe_retain_for_scope(business_id, product_id, ". ".join(summary_parts), context="youtube_sync")
+        clear_assistant_cache()
+        
+        return {"success": True, "channel": channel_data, "videos_synced": upserted}
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@app.post("/connectors/youtube/sync")
+async def youtube_sync(request: dict[str, Any]) -> dict[str, Any]:
+    """Refresh YouTube metrics and trigger memory learning."""
+    from .connectors.youtube import get_connection, fetch_recent_videos, upsert_videos_as_posts, save_connection, fetch_channel_data
+    from .analyzer import analyze_posts
+    from .scope import get_business, ensure_product
+    
+    business_id = request.get("business_id", 1)
+    product_id = request.get("product_id")
+    
+    if not get_business(business_id):
+        raise HTTPException(404, "Business not found")
+    
+    if product_id:
+        ensure_product(business_id, product_id)
+    
+    connection = get_connection(business_id, product_id)
+    if not connection:
+        raise HTTPException(404, "No YouTube channel connected")
+    
+    try:
+        channel_data = await fetch_channel_data(connection["channel_id"])
+        save_connection(business_id, product_id, channel_data)
+        videos = await fetch_recent_videos(connection["uploads_playlist_id"], max_results=50)
+        upserted = upsert_videos_as_posts(business_id, product_id, videos)
+        
+        # Analyze and retain summary with monthly progress
+        analysis = analyze_posts(business_id, product_id, include_ai=False)
+        monthly = analysis.get("monthly_progress", [])
+        summary_parts = [f"YouTube synced: {upserted} videos updated"]
+        if len(monthly) >= 2:
+            latest = monthly[-1]
+            prev = monthly[-2]
+            views_change = latest.get("views_change_pct", 0)
+            engagement_change = latest.get("engagement_change_pct", 0)
+            summary_parts.append(f"Month {latest['month']}: {latest['total_views']} views ({views_change:+.1f}%), {latest['average_engagement']:.1f} engagement ({engagement_change:+.1f}%)")
+        
+        memory.safe_retain_for_scope(business_id, product_id, ". ".join(summary_parts), context="youtube_sync")
+        clear_assistant_cache()
+        
+        return {"success": True, "videos_synced": upserted, "channel_stats": {"subscribers": channel_data["subscriber_count"], "total_views": channel_data["total_views"]}}
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@app.get("/connectors/youtube/status")
+def youtube_status(business_id: int = 1, product_id: int | None = None) -> dict[str, Any]:
+    """Get YouTube connection status."""
+    from .connectors.youtube import get_connection
+    connection = get_connection(business_id, product_id)
+    if not connection:
+        return {"connected": False}
+    return {"connected": True, "channel_handle": connection["channel_handle"], "subscriber_count": connection["subscriber_count"], "total_views": connection["total_views"], "last_synced_at": connection["last_synced_at"]}
+
+
 @app.post("/business/{business_id}/products", status_code=201)
 def create_business_product(business_id: int, product: ProductRequest) -> dict[str, Any]:
     if not get_business(business_id):
         raise HTTPException(404, "Business not found")
-    return create_product(business_id, product.model_dump())
+    try:
+        return create_product(business_id, product.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/business/{business_id}/products")
@@ -886,7 +1067,10 @@ def activate_business_product(business_id: int, product_id: int) -> dict[str, An
 
 @app.put("/business/{business_id}/products/{product_id}")
 def edit_business_product(business_id: int, product_id: int, product: ProductRequest) -> dict[str, Any]:
-    updated = update_product(business_id, product_id, product.model_dump())
+    try:
+        updated = update_product(business_id, product_id, product.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not updated:
         raise HTTPException(404, "Product not found")
     return updated

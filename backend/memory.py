@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import api_keys
+
 log = logging.getLogger(__name__)
 
 _ENV_LOADED = False
@@ -68,8 +70,8 @@ def _classify_error(exc: Exception) -> HindsightError:
 class Memory:
     def __init__(self) -> None:
         _load_env_file()
-        self.url = os.getenv("HINDSIGHT_API_URL", "https://api.hindsight.ai").rstrip("/")
-        self.api_key = os.getenv("HINDSIGHT_API_KEY", "").strip()
+        self.url = (api_keys.get_credential("HINDSIGHT_API_URL") or "https://api.hindsight.ai").rstrip("/")
+        self.api_key = api_keys.get_credential("HINDSIGHT_API_KEY").strip()
         self.mode_setting = os.getenv("HINDSIGHT_MODE", "cloud").strip().lower()
         self.bank_prefix = os.getenv("HINDSIGHT_BANK_PREFIX", "marketmind").strip() or "marketmind"
         self.mode = "cloud"
@@ -78,6 +80,14 @@ class Memory:
         self._state_lock = threading.Lock()
         self._provisioned_banks: set[str] = set()
         self._health_cache: tuple[float, dict[str, Any]] | None = None
+
+    def reload_config(self) -> None:
+        """Reload API credentials from SQLite after Settings update."""
+        self.url = (api_keys.get_credential("HINDSIGHT_API_URL") or "https://api.hindsight.ai").rstrip("/")
+        self.api_key = api_keys.get_credential("HINDSIGHT_API_KEY").strip()
+        with self._state_lock:
+            self._client = None
+            self._health_cache = None
 
     def validate_config(self) -> None:
         if self.mode_setting != "cloud":
@@ -473,6 +483,21 @@ class Memory:
     def reflect(self, scope: str, query: str, **kwargs: Any) -> dict[str, Any]:
         business_id, product_id = self._parse_scope(scope)
         return self.reflect_for_scope(business_id, product_id, query, **kwargs)
+
+    def safe_retain(self, scope: str, content: str, **kwargs: Any) -> dict[str, Any] | None:
+        try:
+            return self.retain(scope, content, **kwargs)
+        except Exception as exc:
+            log.warning("Non-fatal Hindsight retain failed for %s: %s", scope, exc)
+            return None
+    
+    def safe_retain_for_scope(self, business_id: int, product_id: int | None, content: str, **kwargs: Any) -> dict[str, Any] | None:
+        """Wrapper for retain_for_scope that logs warnings instead of raising."""
+        try:
+            return self.retain_for_scope(business_id, product_id, content, **kwargs)
+        except Exception as exc:
+            log.warning("Non-fatal Hindsight retain_for_scope failed for business %s product %s: %s", business_id, product_id, exc)
+            return None
 
 
 memory = Memory()

@@ -39,6 +39,6 @@ def generate_campaign(business_id: int, product_id: int | None = None) -> dict[s
     reference = f"Because {best_type} posts and the {best_topic} topic performed best, Tuesday and Saturday prioritize that pattern.{lesson_reference}"
     result = {"tone": tone, "learning_reference": reference, "days": days, "local_notes": [f"Use local hashtags for {profile['location']}", "Consider a nearby business partnership", "Follow each ad platform's audience-targeting rules"]}
     memory_bank = f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}"
-    memory.retain(memory_bank, f"Generated campaign: {reference}")
+    memory.safe_retain(memory_bank, f"Generated campaign: {reference}")
     result["recommendation_id"] = create_recommendation(business_id, "campaign", reference, product_id)
     return result

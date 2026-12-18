@@ -41,7 +41,7 @@ def ensure_default() -> dict[str, Any]:
             created = True
         result = dict(row)
     if created:
-        memory.retain("business-1", "Business profile: " + "; ".join(f"{field}: {result[field]}" for field in FIELDS))
+        memory.safe_retain("business-1", "Business profile: " + "; ".join(f"{field}: {result[field]}" for field in FIELDS))
     return result
 
 
@@ -56,5 +56,5 @@ def save_business(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
     values = tuple(data[field] for field in FIELDS)
     with connect() as db:
         db.execute("INSERT INTO businesses(id, name, category, location, audience, products, price_range, goal, brand_tone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, category=excluded.category, location=excluded.location, audience=excluded.audience, products=excluded.products, price_range=excluded.price_range, goal=excluded.goal, brand_tone=excluded.brand_tone", (business_id, *values))
-    memory.retain(f"business-{business_id}", "Updated business profile: " + "; ".join(f"{field}: {data[field]}" for field in FIELDS))
+    memory.safe_retain(f"business-{business_id}", "Updated business profile: " + "; ".join(f"{field}: {data[field]}" for field in FIELDS))
     return get_business(business_id)  # type: ignore[return-value]

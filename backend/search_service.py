@@ -16,6 +16,8 @@ from tavily import (
 )
 from tavily.errors import ForbiddenError, TimeoutError as TavilyTimeoutError
 
+from . import api_keys
+
 logger = logging.getLogger("marketmind.search")
 
 CACHE_TTL_SECONDS = 600
@@ -54,7 +56,7 @@ class SearchProvider(ABC):
 
 
 def _read_api_key() -> str:
-    key = (os.getenv("TAVILY_API_KEY") or "").strip()
+    key = api_keys.get_credential("TAVILY_API_KEY").strip()
     if key:
         return key
     env_path = Path(__file__).resolve().parent.parent / ".env"
@@ -105,6 +107,13 @@ class TavilySearchService(SearchProvider):
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    def reload_config(self) -> None:
+        """Reset client if API key changed."""
+        new_key = _read_api_key()
+        if new_key != self._client_key:
+            self._client = None
+            self._client_key = ""
 
     def is_configured(self) -> bool:
         return bool(_read_api_key())

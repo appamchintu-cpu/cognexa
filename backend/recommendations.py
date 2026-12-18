@@ -61,7 +61,7 @@ def learn(business_id: int, product_id: int | None = None) -> dict[str, Any]:
             lessons.append({"recommendation_id": row["id"], "label": label, "score": score, "lesson": lesson})
     bank = f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}"
     for item in lessons:
-        memory.retain(bank, "Learning lesson: " + item["lesson"])
+        memory.safe_retain(bank, "Learning lesson: " + item["lesson"])
     return {"product_id": product_id, "average_engagement": round(average, 2), "lessons": lessons}
 
 

@@ -21,12 +21,15 @@ def generate_post(business_id: int, product_id: int | None, topic: str, post_typ
     memory.recall(memory_bank, f"past marketing lessons for {topic}")
     location = profile["location"]
     area = location.split(",")[0].strip()
+    business_name = profile["name"]
+    product_name = profile["products"].split(",")[0].strip()
+    category = profile.get("category", "business")
     caption = (
-        f"Sweet Corner weekend treat alert! 🍰 Bring your favourite people from {area} for "
-        f"fresh {profile['products'].split(',')[0].strip()} and an affordable little celebration. "
-        f"Drop by our bakery in {location} and make this weekend extra sweet!"
+        f"{business_name} weekend treat alert! 🍰 Bring your favourite people from {area} for "
+        f"fresh {product_name} and an affordable little celebration. "
+        f"Drop by our {category} in {location} and make this weekend extra sweet!"
     )
-    hashtags = [f"#{area.replace(' ', '')}", "#HyderabadBakery", "#WeekendTreats", "#SweetCorner"]
+    hashtags = [f"#{area.replace(' ', '')}", f"#{category.replace(' ', '')}", "#WeekendTreats", f"#{business_name.replace(' ', '')}"]
     result = {
         "caption": caption,
         "post_type": post_type,
@@ -34,6 +37,6 @@ def generate_post(business_id: int, product_id: int | None, topic: str, post_typ
         "best_posting_time": "Saturday, 5:30 PM",
         "why_it_works": f"A cheerful {post_type} for {profile['audience']} uses the {topic} angle, names {location}, and keeps {profile['brand_tone']} brand tone.",
     }
-    memory.retain(memory_bank, f"Generated {post_type} about {topic}: {result['caption']}")
+    memory.safe_retain(memory_bank, f"Generated {post_type} about {topic}: {result['caption']}")
     result["recommendation_id"] = create_recommendation(business_id, "post", result["caption"], product_id)
     return result

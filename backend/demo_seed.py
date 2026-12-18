@@ -37,4 +37,4 @@ def seed_demo() -> None:
     if not list_products(1):
         create_product(1, {"name": "Birthday Cakes", "description": "Custom cakes for local celebrations", "category": "Cakes", "target_audience": "Families and college students", "positioning": "Affordable, cheerful custom cakes", "marketing_goal": "Increase celebration cake orders", "target_geography": "Kukatpally, Hyderabad"})
         create_product(1, {"name": "Cookies", "description": "Everyday cookies and gifting boxes", "category": "Cookies", "target_audience": "Families, students, and gift buyers", "positioning": "Affordable local treats for sharing", "marketing_goal": "Increase repeat visits", "target_geography": "Kukatpally, Hyderabad"})
-    memory.retain("business-1", "Demo history seeded: eight posts, three competitors, two products, and three published recommendations with outcomes.")
+    memory.safe_retain("business-1", "Demo history seeded: eight posts, three competitors, two products, and three published recommendations with outcomes.")

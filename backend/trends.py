@@ -24,7 +24,7 @@ def add_observation(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
         cursor = db.execute("INSERT INTO trend_observations(business_id, product_id, topic, value, observation_date, source, source_url, geography, collected_at, verification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (business_id, product_id, *values[:7], datetime.now(timezone.utc).isoformat()))
         row = db.execute("SELECT * FROM trend_observations WHERE id = ?", (cursor.lastrowid,)).fetchone()
     result = dict(row)
-    memory.retain(f"business-{business_id}-product-{product_id}", f"Trend observation: {result}")
+    memory.safe_retain(f"business-{business_id}-product-{product_id}", f"Trend observation: {result}")
     return result
 
 

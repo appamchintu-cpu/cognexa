@@ -15,6 +15,20 @@ FIELDS = (
 )
 
 
+def _validate_name(db: Any, business_id: int, name: str, exclude_id: int | None = None) -> str:
+    clean = (name or "").strip()
+    if not clean:
+        raise ValueError("Product name cannot be blank")
+    query = "SELECT id FROM products WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?)"
+    params: list[Any] = [business_id, clean]
+    if exclude_id is not None:
+        query += " AND id != ?"
+        params.append(exclude_id)
+    if db.execute(query, tuple(params)).fetchone():
+        raise ValueError(f"Product '{clean}' already exists for this business")
+    return clean
+
+
 def ensure_table() -> None:
     with connect() as db:
         db.execute(
@@ -31,10 +45,11 @@ def ensure_table() -> None:
 def create_product(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
     ensure_table()
     with connect() as db:
+        name = _validate_name(db, business_id, data.get("name", ""))
         cursor = db.execute(
             "INSERT INTO products(business_id, name, description, category, target_audience, positioning, marketing_goal, target_geography) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (business_id, *(data.get(field, "") for field in FIELDS)),
+            (business_id, name, *(data.get(field, "") for field in FIELDS[1:])),
         )
         product_id = cursor.lastrowid
     return get_product(business_id, product_id)  # type: ignore[return-value]
@@ -70,6 +85,8 @@ def update_product(business_id: int, product_id: int, data: dict[str, Any]) -> d
         return None
     merged = {field: data.get(field, existing.get(field, "")) for field in FIELDS}
     with connect() as db:
+        name = _validate_name(db, business_id, merged["name"], exclude_id=product_id)
+        merged["name"] = name
         db.execute(
             "UPDATE products SET name = ?, description = ?, category = ?, target_audience = ?, "
             "positioning = ?, marketing_goal = ?, target_geography = ? WHERE id = ? AND business_id = ?",

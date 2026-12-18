@@ -36,7 +36,7 @@ def add_competitor(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
         cursor = db.execute("INSERT INTO competitors(business_id, name, location, price_range, posting_frequency, content_types, topics, engagement_trend, source_url, source_note, product_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (business_id, *values, product_id))
         row = db.execute("SELECT * FROM competitors WHERE id = ?", (cursor.lastrowid,)).fetchone()
     result = dict(row)
-    memory.retain(f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}", f"Competitor added: {result}")
+    memory.safe_retain(f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}", f"Competitor added: {result}")
     return result
 
 
@@ -103,7 +103,11 @@ def _ai_curate_competitors(
         parsed = json.loads(match.group(0))
         if not isinstance(parsed, list):
             return []
-        valid_urls = {str(r.get("link") or "").strip() for r in search_results if r.get("link")}
+        valid_urls = {
+            str(r.get("url") or r.get("link") or "").strip()
+            for r in search_results
+            if r.get("url") or r.get("link")
+        }
         curated: list[dict[str, Any]] = []
         for item in parsed[:5]:
             if not isinstance(item, dict):
@@ -249,5 +253,5 @@ def research_competitor(competitor_id: int) -> dict[str, Any] | None:
         return None
     item = dict(row)
     item["suggestions"] = [f"Test a {item['content_types'].split(',')[0]} showing a signature product.", f"Use a local {item['topics'].split(',')[0]} angle.", "Compare offer and weekend formats against your next three posts."]
-    memory.retain(f"business-{item['business_id']}-product-{item.get('product_id')}" if item.get('product_id') else f"business-{item['business_id']}", f"Competitor research: {item['name']} from {item['source_url']}")
+    memory.safe_retain(f"business-{item['business_id']}-product-{item.get('product_id')}" if item.get('product_id') else f"business-{item['business_id']}", f"Competitor research: {item['name']} from {item['source_url']}")
     return item

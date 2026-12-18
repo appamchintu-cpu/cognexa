@@ -19,6 +19,7 @@ import {
   Flame,
   Hash,
   Home,
+  Key,
   Lightbulb,
   Menu,
   RefreshCw,
@@ -62,6 +63,7 @@ const formatPercent = (val) => {
   if (!Number.isFinite(n)) return '0%';
   return `${n.toFixed(1).replace(/\.0$/, '')}%`;
 };
+
 import './styles.css';
 import { validateCsvClient } from './csv.js';
 import { demoRequest } from './demoFallback.js';
@@ -867,10 +869,14 @@ function Analytics({ posts, onImport, onAnalyze, onClear, analysis }) {
 
 
 function normalizeTrendSeed(value, fallback = 'embroidery') {
-  const words = String(value || '').trim().split(/\s+/).filter(Boolean);
-  const last = words.at(-1)?.toLowerCase();
-  if (words.length > 1 && ['anc', 'and', 'the', 'for'].includes(last)) words.pop();
-  return words.join(' ') || fallback;
+  let clean = String(value || '').trim();
+  if (!clean) return fallback;
+  // Split compound product names like "Embroidery Designs and Blouses" -> "Embroidery Designs"
+  if (/\s+and\s+/i.test(clean)) {
+    clean = clean.split(/\s+and\s+/i)[0].trim();
+  }
+  clean = clean.replace(/\s+(and|anc|the|for)$/i, '').trim();
+  return clean || fallback;
 }
 
 function Trends({ product, searchQuery, onSearchChange }) {
@@ -882,15 +888,18 @@ function Trends({ product, searchQuery, onSearchChange }) {
   const [topicLimit, setTopicLimit] = useState(10);
   const [keywordLimit, setKeywordLimit] = useState(10);
   const [activeSeriesIndex, setActiveSeriesIndex] = useState(0);
+  const [rateLimited, setRateLimited] = useState(false);
 
   const loadTrends = async () => {
     setLoading(true);
     setError('');
+    setRateLimited(false);
     try {
+      const rawSeed = searchQuery?.trim() || product?.name || profile?.category || '';
       const payload = {
         business_id: 1,
-        product_id: null,
-        seed_topic: 'embroidery designs',
+        product_id: product?.id || null,
+        seed_topic: normalizeTrendSeed(rawSeed),
         granularity,
         range_days: Number(range),
         include_research: true,
@@ -916,7 +925,66 @@ function Trends({ product, searchQuery, onSearchChange }) {
     }
   };
 
+  const handleTopicClick = async (topicName) => {
+    // Update search input
+    onSearchChange?.(topicName);
+    
+    // Check if topic already in current time_series (fast path)
+    const topicSeriesNames = topicSeries.map(t => t.toLowerCase());
+    const targetIndex = topicSeriesNames.indexOf(topicName.toLowerCase());
+    
+    if (targetIndex >= 0) {
+      // Already have this topic - just jump to it
+      setActiveSeriesIndex(targetIndex);
+      return;
+    }
+    
+    // Not in series - fetch it (1 credit)
+    setLoading(true);
+    setError('');
+    setRateLimited(false);
+    try {
+      const response = await request('/trends/timeseries', {
+        method: 'POST',
+        body: JSON.stringify({
+          business_id: 1,
+          product_id: product?.id || null,
+          topic: topicName,
+          range_days: Number(range),
+          granularity,
+        }),
+      });
+      
+      if (response.rate_limited) {
+        setRateLimited(true);
+      }
+      
+      // Merge new time_series into existing intel
+      if (response.time_series && response.time_series.length > 0) {
+        const merged = [...(intel?.time_series || []), ...response.time_series];
+        setIntel(prev => ({ ...prev, time_series: merged }));
+        
+        // Jump to the new topic (will be last in topicSeries after merge)
+        setTimeout(() => {
+          const newTopicSeries = [...new Set(merged.map(r => r.related_topic || r.topic))];
+          const newIndex = newTopicSeries.findIndex(t => t.toLowerCase() === topicName.toLowerCase());
+          if (newIndex >= 0) setActiveSeriesIndex(newIndex);
+        }, 100);
+      } else if (response.error) {
+        // Backend returned an error (e.g. SerpApi 400/403/502)
+        setError(`No data available: ${response.error}`);
+      } else if (response.rate_limited) {
+        setError('SerpApi rate limit reached — showing cached topics only');
+      }
+    } catch (err) {
+      setError(err?.message || 'Could not load topic timeseries');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
+    setActiveSeriesIndex(0); // Reset to first topic when product changes
     const timer = setTimeout(loadTrends, 250);
     return () => clearTimeout(timer);
   }, [product?.id, range, granularity, searchQuery]);
@@ -968,10 +1036,6 @@ function Trends({ product, searchQuery, onSearchChange }) {
     }
   };
 
-  const openTopic = (name) => {
-    onSearchChange?.(name);
-  };
-
   return (
     <>
       <div className="page-heading">
@@ -990,6 +1054,15 @@ function Trends({ product, searchQuery, onSearchChange }) {
       </div>
 
       {error && <div className="banner warning">{error}</div>}
+      {rateLimited && <div className="banner warning" style={{ background: '#FEF3C7', border: '1px solid #F59E0B', color: '#92400E' }}>SerpApi rate limit reached — showing cached series only</div>}
+      {intel?.provider_errors && Object.keys(intel.provider_errors).length > 0 && (
+        <div className="banner warning" style={{ background: '#FEE2E2', border: '1px solid #DC2626', color: '#7F1D1D' }}>
+          <strong>Provider errors:</strong>
+          {Object.entries(intel.provider_errors).map(([provider, error]) => (
+            <div key={provider} style={{ marginTop: 4 }}>• {provider}: {error}</div>
+          ))}
+        </div>
+      )}
 
       <Card>
         <div className="card-heading">
@@ -1038,12 +1111,12 @@ function Trends({ product, searchQuery, onSearchChange }) {
       <div className="two-col" style={{ marginTop: 18 }}>
         <Card>
           <div className="card-heading"><div><span className="kicker">Section 2A</span><h2>Trending Topics</h2></div>{topics.length > 10 && <button type="button" className="view-all-link" onClick={() => setTopicLimit(topicLimit > 10 ? 10 : topics.length)}>{topicLimit > 10 ? 'Show less' : 'View All'} <ArrowRight size={13} /></button>}</div>
-          {topics.length ? <div className="stack" style={{ gap: 8 }}>{topics.slice(0, topicLimit).map((item, index) => <button key={`${item.topic}-${index}`} type="button" className="quiet-button" style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left', border: '1px solid #E2E8F0', borderRadius: 8, padding: '9px 10px' }} onClick={() => openTopic(item.topic)}><span><strong>{index + 1}. </strong>{item.topic}</span><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>{item.classification && <span className="pill">{item.classification}</span>}{item.change_pct != null && <span className="pill">{item.change_pct > 0 ? '+' : ''}{item.change_pct}%</span>}</span></button>)}</div> : <Empty text="No related topics were returned by SerpApi." />}
+          {topics.length ? <div className="stack" style={{ gap: 8 }}>{topics.slice(0, topicLimit).map((item, index) => <button key={`${item.topic}-${index}`} type="button" className="quiet-button" style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left', border: '1px solid #E2E8F0', borderRadius: 8, padding: '9px 10px' }} onClick={() => handleTopicClick(item.topic)}><span><strong>{index + 1}. </strong>{item.topic}</span><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>{item.classification && <span className="pill">{item.classification}</span>}{item.change_pct != null && <span className="pill">{item.change_pct > 0 ? '+' : ''}{item.change_pct}%</span>}</span></button>)}</div> : <Empty text="No related topics were returned by SerpApi." />}
         </Card>
 
         <Card>
           <div className="card-heading"><div><span className="kicker">Section 2B</span><h2>Trending Keywords</h2></div>{keywords.length > 10 && <button type="button" className="view-all-link" onClick={() => setKeywordLimit(keywordLimit > 10 ? 10 : keywords.length)}>{keywordLimit > 10 ? 'Show less' : 'View All'} <ArrowRight size={13} /></button>}</div>
-          {keywords.length ? <div className="stack" style={{ gap: 8 }}>{keywords.slice(0, keywordLimit).map((item, index) => <button key={`${item.topic}-${index}`} type="button" className="quiet-button" style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left', border: '1px solid #E2E8F0', borderRadius: 8, padding: '9px 10px' }} onClick={() => openTopic(item.topic)}><span><strong>{index + 1}. </strong>{item.topic}</span><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>{item.classification && <span className="pill">{item.classification}</span>}{item.value != null && <span className="pill">{item.value}</span>}</span></button>)}</div> : <Empty text="No related search queries were returned by SerpApi." />}
+          {keywords.length ? <div className="stack" style={{ gap: 8 }}>{keywords.slice(0, keywordLimit).map((item, index) => <button key={`${item.topic}-${index}`} type="button" className="quiet-button" style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left', border: '1px solid #E2E8F0', borderRadius: 8, padding: '9px 10px' }} onClick={() => handleTopicClick(item.topic)}><span><strong>{index + 1}. </strong>{item.topic}</span><span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>{item.classification && <span className="pill">{item.classification}</span>}{item.value != null && <span className="pill">{item.value}</span>}</span></button>)}</div> : <Empty text="No related search queries were returned by SerpApi." />}
         </Card>
       </div>
 
@@ -2949,6 +3022,105 @@ function AIConfig() {
   );
 }
 
+function ApiConnectionsCard() {
+  const [credentials, setCredentials] = useState({});
+  const [providers, setProviders] = useState([]);
+  const [form, setForm] = useState({});
+  const [state, setState] = useState({ loading: true, saved: false, error: '' });
+
+  const loadKeys = async () => {
+    try {
+      const data = await request('/settings/api-keys');
+      setCredentials(data.credentials);
+      setProviders(data.providers);
+      const formData = {};
+      Object.keys(data.credentials).forEach((key) => {
+        formData[key] = data.credentials[key].value;
+      });
+      setForm(formData);
+      setState({ loading: false, saved: false, error: '' });
+    } catch (error) {
+      setState({ loading: false, saved: false, error: error.message });
+    }
+  };
+
+  useEffect(() => {
+    loadKeys();
+  }, []);
+
+  const save = async (e) => {
+    e.preventDefault();
+    setState({ loading: true, saved: false, error: '' });
+    try {
+      const data = await request('/settings/api-keys', { method: 'PUT', body: JSON.stringify(form) });
+      setCredentials(data.credentials);
+      setProviders(data.providers);
+      setState({ loading: false, saved: true, error: '' });
+      setTimeout(() => setState((s) => ({ ...s, saved: false })), 3000);
+    } catch (error) {
+      setState({ loading: false, saved: false, error: error.message });
+    }
+  };
+
+  const keyConfig = [
+    { key: 'HINDSIGHT_API_URL', label: 'Hindsight API URL', type: 'text', help: 'Long-term AI memory service' },
+    { key: 'HINDSIGHT_API_KEY', label: 'Hindsight API Key', type: 'password', help: 'Long-term AI memory service' },
+    { key: 'TAVILY_API_KEY', label: 'Tavily API Key', type: 'password', help: 'Web search & competitor research' },
+    { key: 'SERPAPI_API_KEY', label: 'SerpApi Key', type: 'password', help: 'Google Trends graphs & keywords' },
+    { key: 'YOUTUBE_API_KEY', label: 'YouTube API Key', type: 'password', help: 'Channel sync & trending videos' },
+    { key: 'SEARCHAPI_API_KEY', label: 'SearchApi Key (Optional)', type: 'password', help: 'Google Trends fallback' },
+  ];
+
+  return (
+    <Card style={{ marginBottom: 18 }}>
+      <div className="card-heading">
+        <div>
+          <span className="kicker">External services</span>
+          <h3>API Credentials</h3>
+        </div>
+        <Key size={18} color="#635BFF" />
+      </div>
+      <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
+        Configure external API keys for Trends, YouTube, and Memory services. Keys are stored securely on the backend.
+      </p>
+      {state.loading ? (
+        <p className="muted">Loading...</p>
+      ) : (
+        <form onSubmit={save}>
+          <div className="form-grid">
+            {keyConfig.map(({ key, label, type, help }) => (
+              <label key={key}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                  <span>{label}</span>
+                  {credentials[key]?.configured ? (
+                    <span className="pill" style={{ fontSize: 11 }}>Configured</span>
+                  ) : (
+                    <span className="pill muted" style={{ fontSize: 11 }}>Missing</span>
+                  )}
+                </div>
+                <input
+                  type={type}
+                  value={form[key] || ''}
+                  onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                  placeholder={type === 'password' ? 'Leave masked value unchanged to keep it' : 'https://api.hindsight.ai'}
+                />
+                <small className="muted">{help}</small>
+              </label>
+            ))}
+          </div>
+          <div className="form-actions">
+            {state.saved && <span className="save-state">Saved</span>}
+            {state.error && <span className="error-text">{state.error}</span>}
+            <button className="primary" type="submit" disabled={state.loading}>
+              <Save size={16} /> {state.loading ? 'Saving…' : 'Save API Keys'}
+            </button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
 function ProductsManager({ products, activeProduct, onCreateAndActivate, onActivate, onUpdate, onDelete }) {
   const [form, setForm] = useState({
     name: '',
@@ -3290,8 +3462,9 @@ function AIActivitySection({ product }) {
   );
 }
 
-function SettingsPage({ profile, setProfile, reset, product }) {
+function SettingsPage({ profile, setProfile, reset, product, products, activeProduct, onCreateAndActivate, onActivate, onUpdate, onDelete }) {
   const [form, setForm] = useState(profile);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   useEffect(() => {
     setForm(profile);
@@ -3311,6 +3484,7 @@ function SettingsPage({ profile, setProfile, reset, product }) {
         </div>
       </div>
 
+      {/* Section 1: Business Profile */}
       <Card>
         <div className="card-heading">
           <h3>Business profile</h3>
@@ -3336,16 +3510,49 @@ function SettingsPage({ profile, setProfile, reset, product }) {
         </form>
       </Card>
 
-      <TrendProvidersCard />
-      <AIActivitySection product={product} />
+      <ProductsManager
+        products={products}
+        activeProduct={activeProduct}
+        onCreateAndActivate={onCreateAndActivate}
+        onActivate={onActivate}
+        onUpdate={onUpdate}
+        onDelete={onDelete}
+      />
 
-      <Card className="danger-card">
-        <h3>Demo controls</h3>
-        <p>Reset the demo to return to the Sweet Corner sample business.</p>
-        <button className="quiet-button" onClick={reset}>
-          Reset demo
+      {/* Section 2: API Connections */}
+      <div style={{ marginTop: 32, marginBottom: 16 }}>
+        <h2>API Connections</h2>
+        <p className="muted">Configure AI provider and external service credentials.</p>
+      </div>
+
+      <AIConfig />
+      <ApiConnectionsCard />
+
+      {/* Advanced & Diagnostics (collapsed by default) */}
+      <div style={{ marginTop: 32 }}>
+        <button
+          className="quiet-button"
+          type="button"
+          onClick={() => setShowAdvanced(!showAdvanced)}
+          style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+        >
+          <ChevronRight size={16} style={{ transform: showAdvanced ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
+          Advanced & Diagnostics
         </button>
-      </Card>
+        {showAdvanced && (
+          <>
+            <TrendProvidersCard />
+            <AIActivitySection product={product} />
+            <Card className="danger-card">
+              <h3>Demo controls</h3>
+              <p>Reset the demo to return to the Sweet Corner sample business.</p>
+              <button className="quiet-button" onClick={reset}>
+                Reset demo
+              </button>
+            </Card>
+          </>
+        )}
+      </div>
     </>
   );
 }
@@ -3675,18 +3882,18 @@ function App() {
           )}
           {page === 'memory' && <MemoryPage key={activeProduct?.id || 'none'} profile={profile} analysis={analysis} product={activeProduct} />}
           {page === 'settings' && (
-            <>
-              <ProductsManager
-                products={products}
-                activeProduct={activeProduct}
-                onCreateAndActivate={createAndActivateProduct}
-                onActivate={activateProduct}
-                onUpdate={updateProductItem}
-                onDelete={deleteProductItem}
-              />
-              <AIConfig />
-              <SettingsPage profile={profile} setProfile={setProfile} reset={reset} product={activeProduct} />
-            </>
+            <SettingsPage
+              profile={profile}
+              setProfile={setProfile}
+              reset={reset}
+              product={activeProduct}
+              products={products}
+              activeProduct={activeProduct}
+              onCreateAndActivate={createAndActivateProduct}
+              onActivate={activateProduct}
+              onUpdate={updateProductItem}
+              onDelete={deleteProductItem}
+            />
           )}
         </div>
       </main>

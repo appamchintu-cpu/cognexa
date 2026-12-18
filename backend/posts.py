@@ -11,10 +11,15 @@ def ensure_table() -> None:
     with connect() as db:
         db.execute("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL, post_type TEXT NOT NULL, topic TEXT NOT NULL, likes INTEGER NOT NULL, comments INTEGER NOT NULL, engagement INTEGER NOT NULL, date TEXT NOT NULL)")
         columns = {row[1] for row in db.execute("PRAGMA table_info(posts)")}
-        for col in ("shares", "reach", "impressions"):
+        for col in ("shares", "reach", "impressions", "platform", "external_id", "views"):
             if col not in columns:
-                db.execute(f"ALTER TABLE posts ADD COLUMN {col} INTEGER")
+                col_type = "TEXT DEFAULT 'manual'" if col == "platform" else "TEXT" if col == "external_id" else "INTEGER"
+                db.execute(f"ALTER TABLE posts ADD COLUMN {col} {col_type}")
+    # Add product_id column BEFORE creating index that references it
     add_product_columns("posts")
+    # Create unique index for platform posts (after product_id exists)
+    with connect() as db:
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS posts_platform_external ON posts(business_id, COALESCE(product_id, 0), platform, external_id) WHERE platform IS NOT NULL AND external_id IS NOT NULL")
 
 
 def _opt_int(val: Any) -> int | None:
@@ -39,7 +44,7 @@ def add_post(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
         )
         row = db.execute("SELECT * FROM posts WHERE id = ?", (cursor.lastrowid,)).fetchone()
     result = dict(row)
-    memory.retain(f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}", f"Logged post: {result}")
+    memory.safe_retain(f"business-{business_id}-product-{product_id}" if product_id else f"business-{business_id}", f"Logged post: {result}")
     return result
 
 
