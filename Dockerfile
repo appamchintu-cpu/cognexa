@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy frontend and build it
 COPY frontend/package*.json ./frontend/
-RUN npm --prefix frontend ci
+RUN npm --prefix frontend install
 COPY frontend ./frontend
 RUN npm --prefix frontend run build
 
