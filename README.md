@@ -4,6 +4,13 @@ Cognexa is a local-first marketing intelligence workspace for small businesses. 
 
 **Formerly known as MarketMind** — rebranded December 2026 with Midnight Sapphire theme.
 
+---
+
+**🌐 Web Version:** Try Cognexa instantly online, no setup needed:  
+**https://sparkling-forgiveness-production-4c49d8d7.up.railway.app/**
+
+---
+
 ## Features
 
 - Business profile and isolated product workspaces.
