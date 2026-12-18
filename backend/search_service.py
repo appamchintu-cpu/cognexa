@@ -119,7 +119,7 @@ class TavilySearchService(SearchProvider):
         return bool(_read_api_key())
 
     def _get_client(self) -> Any:
-        if self._client is not None:
+        if self._client is not None and not api_keys.get_request_key("TAVILY_API_KEY"):
             return self._client
         key = _read_api_key()
         if not key:
@@ -128,11 +128,18 @@ class TavilySearchService(SearchProvider):
                 status_code=503,
                 code="search_not_configured",
             )
+        # Request-scoped BYOK clients never replace the shared default client.
+        if api_keys.get_request_key("TAVILY_API_KEY"):
+            return TavilyClient(api_key=key)
+        if self._client is not None and self._client_key == key:
+            return self._client
         self._client_key = key
         self._client = TavilyClient(api_key=key)
         return self._client
 
     def _cache_get(self, cache_key: tuple[Any, ...]) -> dict[str, Any] | None:
+        if api_keys.get_request_key("TAVILY_API_KEY"):
+            return None
         entry = self._cache.get(cache_key)
         if not entry:
             return None

@@ -71,6 +71,27 @@ import { validateCsvClient } from './csv.js';
 import { demoRequest } from './demoFallback.js';
 
 const API = import.meta.env.VITE_API_URL || '';
+const USER_ID = (() => {
+  const existing = localStorage.getItem('marketmind_user_id');
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  localStorage.setItem('marketmind_user_id', id);
+  return id;
+})();
+const KEY_STORAGE = 'marketmind_byok_keys';
+const readByokKeys = () => {
+  try { return JSON.parse(localStorage.getItem(KEY_STORAGE) || '{}'); } catch { return {}; }
+};
+const byokHeaders = () => {
+  const keys = readByokKeys();
+  const map = {
+    ai_base_url: 'X-AI-Base-Url', ai_model: 'X-AI-Model', ai_api_key: 'X-AI-Api-Key',
+    HINDSIGHT_API_URL: 'X-Hindsight-Url', HINDSIGHT_API_KEY: 'X-Hindsight-Key',
+    TAVILY_API_KEY: 'X-Tavily-Key', SERPAPI_API_KEY: 'X-SerpApi-Key',
+    YOUTUBE_API_KEY: 'X-YouTube-Key', SEARCHAPI_API_KEY: 'X-SearchApi-Key',
+  };
+  return Object.fromEntries(Object.entries(map).filter(([key]) => keys[key]).map(([key, header]) => [header, keys[key]]));
+};
 const IS_STATIC_PAGES =
   typeof window !== 'undefined' &&
   window.location.hostname.endsWith('github.io') &&
@@ -104,7 +125,7 @@ async function request(path, options = {}) {
   let response;
   try {
     response = await fetch(`${API}${path}`, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': USER_ID, ...byokHeaders(), ...(options.headers || {}) },
       ...options,
     });
   } catch {
@@ -2135,7 +2156,7 @@ function Assistant({ product }) {
         try {
           const resp = await fetch(`${API}/assistant/stream`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-User-Id': USER_ID, ...byokHeaders() },
             body: JSON.stringify(payloadBody),
           });
           if (resp.ok && resp.body) {
@@ -2961,7 +2982,13 @@ function AIConfig() {
     event.preventDefault();
     setState({ loading: true, saved: false, error: '' });
     try {
-      await request('/ai/config', { method: 'PUT', body: JSON.stringify(form) });
+      localStorage.setItem(KEY_STORAGE, JSON.stringify({
+        ...readByokKeys(),
+        ai_base_url: form.base_url,
+        ai_model: form.model,
+        ai_api_key: form.api_key,
+      }));
+      window.dispatchEvent(new Event('marketmind-byok-updated'));
       setState({ loading: false, saved: true, error: '' });
     } catch (error) {
       setState({ loading: false, saved: false, error: error.message });
@@ -3060,6 +3087,8 @@ function ApiConnectionsCard() {
     e.preventDefault();
     setState({ loading: true, saved: false, error: '' });
     try {
+      localStorage.setItem(KEY_STORAGE, JSON.stringify({ ...readByokKeys(), ...form }));
+      window.dispatchEvent(new Event('marketmind-byok-updated'));
       const data = await request('/settings/api-keys', { method: 'PUT', body: JSON.stringify(form) });
       setCredentials(data.credentials);
       setProviders(data.providers);
@@ -3576,6 +3605,7 @@ function App() {
   const [error, setError] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [hasByok, setHasByok] = useState(Boolean(readByokKeys().ai_api_key));
 
   const load = async (productId = activeProduct?.id) => {
     try {
@@ -3852,6 +3882,17 @@ function App() {
         </header>
 
         <div className="page">
+          {!hasByok && page !== 'settings' && (
+            <Card style={{ marginBottom: 18, border: '1px solid #c7d2fe' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>Connect Your API Keys to Get Started</h3>
+                  <p className="muted" style={{ marginBottom: 0 }}>Add your own AI provider key in Settings. It stays in this browser.</p>
+                </div>
+                <button className="primary" onClick={() => selectPage('settings')}>Open API Connections</button>
+              </div>
+            </Card>
+          )}
           {page === 'dashboard' && (
             <Dashboard
               key={activeProduct?.id || 'none'}

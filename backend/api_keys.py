@@ -1,8 +1,24 @@
 """API credentials storage and management in SQLite."""
 import os
 import sqlite3
+from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+_REQUEST_KEYS: ContextVar[dict[str, str]] = ContextVar("request_keys", default={})
+
+
+def set_request_keys(keys: dict[str, str]) -> Token:
+    return _REQUEST_KEYS.set({key: value for key, value in keys.items() if value})
+
+
+def reset_request_keys(token: Token) -> None:
+    _REQUEST_KEYS.reset(token)
+
+
+def get_request_key(key_name: str) -> str:
+    return _REQUEST_KEYS.get().get(key_name, "")
 
 
 def _db_path() -> str:
@@ -29,7 +45,10 @@ def ensure_table() -> None:
 
 
 def get_credential(key_name: str) -> str:
-    """Get credential from SQLite first, fall back to .env."""
+    """Get request-scoped credential, then SQLite, then environment."""
+    request_value = get_request_key(key_name)
+    if request_value:
+        return request_value
     ensure_table()
     with _connect() as db:
         row = db.execute("SELECT value FROM api_credentials WHERE key_name = ?", (key_name,)).fetchone()

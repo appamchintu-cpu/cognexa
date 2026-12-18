@@ -4,7 +4,7 @@ import os
 import sqlite3
 from typing import Any
 
-from fastapi import Body, FastAPI, Header, HTTPException
+from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -46,6 +46,26 @@ from .trends import add_observation, get_trends
 
 app = FastAPI(title="MarketMind", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def request_credentials(request: Request, call_next):
+    header_map = {
+        "X-AI-Base-Url": "AI_BASE_URL",
+        "X-AI-Model": "AI_MODEL",
+        "X-AI-Api-Key": "AI_API_KEY",
+        "X-Hindsight-Url": "HINDSIGHT_API_URL",
+        "X-Hindsight-Key": "HINDSIGHT_API_KEY",
+        "X-Tavily-Key": "TAVILY_API_KEY",
+        "X-SerpApi-Key": "SERPAPI_API_KEY",
+        "X-YouTube-Key": "YOUTUBE_API_KEY",
+        "X-SearchApi-Key": "SEARCHAPI_API_KEY",
+    }
+    token = api_keys.set_request_keys({key: request.headers.get(header, "").strip() for header, key in header_map.items()})
+    try:
+        return await call_next(request)
+    finally:
+        api_keys.reset_request_keys(token)
 
 
 class GeneratePostRequest(BaseModel):

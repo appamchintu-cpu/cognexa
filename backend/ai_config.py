@@ -8,6 +8,7 @@ import urllib.request
 from typing import Any
 
 from .db import path
+from . import api_keys
 
 MASK = "••••••••"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -43,12 +44,16 @@ def save_config(data: dict[str, str]) -> dict[str, Any]:
 
 
 def _raw_config() -> dict[str, str]:
+    request_keys = api_keys._REQUEST_KEYS.get()
     _ensure_table()
     with sqlite3.connect(path()) as db:
         row = db.execute("SELECT provider, base_url, model, api_key FROM ai_config WHERE id = 1").fetchone()
-    if not row:
-        return {}
-    return dict(zip(("provider", "base_url", "model", "api_key"), row))
+    config = dict(zip(("provider", "base_url", "model", "api_key"), row)) if row else {}
+    for config_key, request_key in (("base_url", "AI_BASE_URL"), ("model", "AI_MODEL"), ("api_key", "AI_API_KEY")):
+        if request_keys.get(request_key):
+            config[config_key] = request_keys[request_key]
+    return config
+
 
 
 def _content(document: dict[str, Any]) -> str:

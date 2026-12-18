@@ -90,14 +90,26 @@ class Memory:
             self._health_cache = None
 
     def validate_config(self) -> None:
+        url, key = self._request_config()
         if self.mode_setting != "cloud":
             raise HindsightError("HINDSIGHT_MODE must be 'cloud'", status_code=500, code="hindsight_invalid_mode")
-        if not self.url.startswith("https://"):
+        if not url.startswith("https://"):
             raise HindsightError("HINDSIGHT_API_URL must use https:// for Hindsight Cloud", status_code=500, code="hindsight_invalid_url")
-        if not self.api_key:
+        if not key:
             raise HindsightError("HINDSIGHT_API_KEY is not configured", status_code=503, code="hindsight_not_configured")
 
+    def _request_config(self) -> tuple[str, str]:
+        url = (api_keys.get_request_key("HINDSIGHT_API_URL") or self.url).rstrip("/")
+        key = api_keys.get_request_key("HINDSIGHT_API_KEY") or self.api_key
+        return url, key
+
     def _get_client(self) -> Any:
+        url, key = self._request_config()
+        if api_keys.get_request_key("HINDSIGHT_API_KEY") or api_keys.get_request_key("HINDSIGHT_API_URL"):
+            if not key:
+                raise HindsightError("HINDSIGHT_API_KEY is not configured", status_code=503, code="hindsight_not_configured")
+            from hindsight_client import Hindsight
+            return Hindsight(base_url=url, api_key=key, timeout=15.0)
         if self._client is not None:
             return self._client
         self.validate_config()
@@ -111,6 +123,10 @@ class Memory:
         # If tests injected a mock client directly, call it directly.
         if self._client is not None and type(self._client).__name__ != "Hindsight":
             return fn(self._client)
+        # ContextVars do not cross the dedicated worker thread; request-scoped
+        # clients therefore run directly and are never stored on the singleton.
+        if api_keys.get_request_key("HINDSIGHT_API_KEY") or api_keys.get_request_key("HINDSIGHT_API_URL"):
+            return fn(self._get_client())
 
         def invoke() -> Any:
             client = self._get_client()
