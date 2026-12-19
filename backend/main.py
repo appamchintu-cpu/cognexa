@@ -236,21 +236,15 @@ def read_api_keys() -> dict[str, Any]:
 
 @app.put("/settings/api-keys")
 def update_api_keys(payload: dict[str, str]) -> dict[str, Any]:
-    """Save API credentials and reload provider configs."""
-    # Save to SQLite
-    masked = api_keys.save_credentials(payload)
-    
-    # Reload all provider configs
-    memory.reload_config()
-    search_service.reload_config()
-    
-    # Return updated status
-    statuses = get_provider_statuses()
-    return {
-        "credentials": masked,
-        "providers": statuses,
-        "message": "API credentials updated successfully",
-    }
+    """Server-managed provider keys live in env vars; per-user keys are per-request.
+
+    Nothing here is persisted: a direct API call must not be able to overwrite
+    the deployment's TAVILY/SERPAPI/YOUTUBE keys or plant a shared Hindsight key.
+    """
+    raise HTTPException(
+        403,
+        "API keys are managed by the server operator. Per-user keys (Hindsight, AI provider) are sent per request from Settings.",
+    )
 
 
 @app.post("/generate-post")

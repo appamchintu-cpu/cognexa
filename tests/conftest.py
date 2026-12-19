@@ -49,6 +49,8 @@ def mock_hindsight_cloud(monkeypatch):
     monkeypatch.setenv("HINDSIGHT_API_URL", "https://api.hindsight.ai")
     monkeypatch.setenv("HINDSIGHT_API_KEY", "test-cloud-key")
     monkeypatch.setenv("HINDSIGHT_MODE", "cloud")
+    # Tests run against an explicit server-side key; production ignores it.
+    monkeypatch.setenv("HINDSIGHT_ALLOW_SERVER_KEY", "1")
 
     memory.url = "https://api.hindsight.ai"
     memory.api_key = "test-cloud-key"

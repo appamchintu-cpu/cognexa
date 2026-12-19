@@ -85,3 +85,37 @@ def test_search_uses_fallback_key_and_never_caches_byok(monkeypatch, tmp_path):
         assert all("byok only query" not in str(k) for k in svc._cache)
     finally:
         api_keys.reset_request_keys(token)
+
+
+def test_plural_env_var_name_strips_key_suffix(monkeypatch, tmp_path):
+    _clean_env(monkeypatch, tmp_path)
+    for var in ("YOUTUBE_API_KEY", "YOUTUBE_API_KEY_2", "YOUTUBE_API_KEY_3",
+                "YOUTUBE_API_KEY_4", "YOUTUBE_API_KEY_5"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("YOUTUBE_API_KEYS", "yt1,yt2")
+    # A literal *_API_KEY_KEYS var must NOT be picked up.
+    monkeypatch.setenv("YOUTUBE_API_KEY_KEYS", "wrong")
+    assert api_keys.get_credential_pool("YOUTUBE_API_KEY") == ["yt1", "yt2"]
+
+
+def test_server_hindsight_key_is_ignored_unless_explicitly_allowed(monkeypatch, tmp_path):
+    _clean_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("HINDSIGHT_ALLOW_SERVER_KEY", raising=False)
+    monkeypatch.setenv("HINDSIGHT_API_KEY", "my-shared-account-key")
+    assert api_keys.get_credential("HINDSIGHT_API_KEY") == ""
+    assert api_keys.get_credential_pool("HINDSIGHT_API_KEY") == []
+
+    monkeypatch.setenv("HINDSIGHT_ALLOW_SERVER_KEY", "1")
+    assert api_keys.get_credential("HINDSIGHT_API_KEY") == "my-shared-account-key"
+
+
+def test_settings_api_keys_put_is_forbidden(monkeypatch, tmp_path):
+    _clean_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("MARKETMIND_DB", str(tmp_path / "http.db"))
+    from fastapi.testclient import TestClient
+    from backend.main import app
+
+    with TestClient(app) as client:
+        res = client.put("/settings/api-keys", json={"TAVILY_API_KEY": "attacker-key"})
+    assert res.status_code == 403
+

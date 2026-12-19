@@ -76,11 +76,22 @@ def ensure_table() -> None:
         """)
 
 
+def server_hindsight_key_allowed() -> bool:
+    """Server-side HINDSIGHT_* credentials are ignored unless explicitly enabled.
+
+    Users bring their own Hindsight key (X-Hindsight-Key header). A deployment's
+    own key must never silently serve them, even if it leaks into env or SQLite.
+    """
+    return os.getenv("HINDSIGHT_ALLOW_SERVER_KEY", "").strip() == "1"
+
+
 def get_credential(key_name: str) -> str:
     """Get request-scoped credential, then SQLite, then environment."""
     request_value = get_request_key(key_name)
     if request_value:
         return request_value
+    if key_name.startswith("HINDSIGHT_") and not server_hindsight_key_allowed():
+        return ""
     ensure_table()
     with _connect() as db:
         row = db.execute("SELECT value FROM api_credentials WHERE key_name = ?", (key_name,)).fetchone()
@@ -113,8 +124,13 @@ def _raw_pool(key_name: str) -> list[str]:
             if clean and clean not in keys:
                 keys.append(clean)
 
-    add(os.getenv(f"{key_name}S", ""))  # TAVILY_API_KEYS=k1,k2,k3
-    add(get_credential(key_name))  # SQLite, then singular env var
+    add(os.getenv(f"{key_name}S", ""))  # {name}S: TAVILY_API_KEY -> TAVILY_API_KEYS
+    if key_name in PROVIDER_KEYS:
+        # Provider keys are server-managed: env only, so a stale SQLite row
+        # written by an old build can never override the deployment config.
+        add(os.getenv(key_name, ""))
+    else:
+        add(get_credential(key_name))  # SQLite, then singular env var
     for idx in range(2, 6):  # TAVILY_API_KEY_2 .. _5
         add(os.getenv(f"{key_name}_{idx}", ""))
     return keys
@@ -182,33 +198,3 @@ def get_masked_credentials() -> dict[str, dict[str, Any]]:
             val = get_credential(key)
             result[key] = {"configured": bool(val), "value": "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" if val else ""}
     return result
-
-
-def save_credentials(data: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """
-    Save updated credentials to SQLite.
-    Ignore fields with value '••••••••' (keeps existing).
-    Returns updated masked credentials.
-    """
-    ensure_table()
-    now = datetime.now(timezone.utc).isoformat()
-
-    with _connect() as db:
-        for key_name, value in data.items():
-            # Skip masked placeholder
-            if value == "••••••••":
-                continue
-
-            # Empty string = delete credential (fall back to .env)
-            if not value:
-                db.execute("DELETE FROM api_credentials WHERE key_name = ?", (key_name,))
-            else:
-                db.execute("""
-                    INSERT INTO api_credentials (key_name, value, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(key_name) DO UPDATE SET
-                        value = excluded.value,
-                        updated_at = excluded.updated_at
-                """, (key_name, value, now))
-
-    return get_masked_credentials()
