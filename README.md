@@ -86,24 +86,29 @@ cp .env.example .env
 
 Important variables:
 
-- `COGNEXA_DB`: SQLite database path (default: `backend/cognexa.db`).
+- `COGNEXA_DB`: SQLite database path (default: `backend/cognexa.db`; Railway uses `/app/data/cognexa.db` on the persistent volume).
+- `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`: primary server-side LLM configuration.
+- `AI_PROVIDER_2`, `AI_BASE_URL_2`, `AI_MODEL_2`, `AI_API_KEY_2` through `_5`: optional ordered LLM fallback configurations. Failed or rate-limited providers rotate to the next available configuration.
 - `HINDSIGHT_API_URL`: Hindsight Cloud URL, normally `https://api.hindsight.ai`.
-- `HINDSIGHT_API_KEY`: server-side Hindsight Cloud key.
-- `HINDSIGHT_MODE`: set to `cloud` when using Hindsight Cloud.
+- `HINDSIGHT_API_KEY`: not a server variable. Hindsight is strictly browser BYOK; users save this key in Settings and it stays in their browser.
+- `HINDSIGHT_MODE`: browser memory uses `cloud` when a browser key is configured.
 - `HINDSIGHT_BANK_PREFIX`: prefix for scoped memory banks; defaults to `cognexa`.
-- `SERPAPI_API_KEY`: Google Trends search interest, related topics, related queries, and regional interest.
-- `TAVILY_API_KEY`: web research, competitor research, market research, and news.
-- `YOUTUBE_API_KEY`: public YouTube channel and video information.
+- `SERPAPI_API_KEY`, `SERPAPI_API_KEY_2` (or `SERPAPI_API_KEYS`): Google Trends search interest, related topics, related queries, and regional interest fallback pool.
+- `SEARCHAPI_API_KEY`, `SEARCHAPI_API_KEY_2` (or `SEARCHAPI_API_KEYS`): SearchApi fallback pool for trends.
+- `TAVILY_API_KEY`, `TAVILY_API_KEY_2`, `TAVILY_API_KEY_3` (or `TAVILY_API_KEYS`): web research, competitor research, market research, and news fallback pool.
+- `YOUTUBE_API_KEY`, `YOUTUBE_API_KEY_2` (or `YOUTUBE_API_KEYS`): public YouTube channel and video information fallback pool.
 - `MOCK_LLM`: deterministic demo mode when no AI provider is configured.
 
-Never expose provider keys in the frontend or commit `.env`.
+Never expose provider keys in the frontend or commit `.env`. Server-side provider pools use either numbered variables (`*_API_KEY`, `*_API_KEY_2` through `*_API_KEY_5`) or a comma-separated `*_API_KEYS` variable. The browser Hindsight key is the only Hindsight credential supported by Cognexa.
 
 ### Hindsight Cloud setup
 
-1. Create a Hindsight Cloud account and API key at https://ui.hindsight.ai.
-2. Set `HINDSIGHT_API_URL`, `HINDSIGHT_API_KEY`, and `HINDSIGHT_MODE=cloud` in `.env`.
-3. Restart the backend.
-4. Check `GET /health` and confirm `memory_cloud.connected` is true.
+Hindsight is strictly browser BYOK (bring your own key). It is not configured with a server-side `HINDSIGHT_API_KEY`.
+
+1. Create a Hindsight Cloud account and API key at [Hindsight Cloud](https://ui.hindsight.ai).
+2. Open Cognexa Settings → API Connections.
+3. Enter the Hindsight API key and save it. The key is stored in `localStorage` in this browser and sent only for this browser's memory requests.
+4. Check `GET /health`; the server may report Hindsight as unconfigured when no browser request is providing a key.
 
 Legacy SQLite memories can be migrated idempotently:
 

@@ -1,4 +1,4 @@
-name: Deploy MarketMind Frontend to GitHub Pages
+name: Deploy Cognexa Frontend to GitHub Pages
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
         env:
-          VITE_BASE_PATH: /marketmind/
+          VITE_BASE_PATH: /cognexa/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: frontend/dist
