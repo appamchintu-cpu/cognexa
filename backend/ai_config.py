@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import urllib.error
 import urllib.request
@@ -73,6 +74,19 @@ def _content(document: dict[str, Any]) -> str:
     return str(value)
 
 
+_TOOL_MARKUP_RE = re.compile(
+    r"<\|tool_call\|>.*?(?:<\|tool_call\|>|$)|<tool_call>.*?</tool_call>|call:[a-zA-Z_][\w-]*:(?:\{.*?\}|.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def sanitize_tool_markup(content: str | None) -> str:
+    """Remove provider-specific raw tool-call markup from user-visible text."""
+    if not content:
+        return ""
+    return _TOOL_MARKUP_RE.sub("", str(content)).strip()
+
+
 def _extract_text_parts(content: Any) -> str:
     if content is None:
         return ""
@@ -82,6 +96,12 @@ def _extract_text_parts(content: Any) -> str:
             for part in content
         )
     return str(content)
+
+
+
+def _sanitize_parsed_response(parsed: dict[str, Any]) -> dict[str, Any]:
+    parsed["content"] = sanitize_tool_markup(parsed.get("content"))
+    return parsed
 
 
 def _merge_tool_call_delta(acc: dict[int, dict[str, Any]], delta_calls: list[Any]) -> None:
@@ -256,9 +276,24 @@ def _parse_chat_completion(raw: str) -> dict[str, Any]:
 
 def _response_text(raw: str) -> str:
     parsed = _parse_chat_completion(raw)
-    if parsed.get("content"):
-        return str(parsed["content"])
+    content = sanitize_tool_markup(parsed.get("content"))
+    if content:
+        return content
     raise ValueError("provider returned no readable assistant content")
+
+
+def _parse_sanitized_completion(raw: str) -> dict[str, Any]:
+    return _sanitize_parsed_response(_parse_chat_completion(raw))
+
+
+def _retry_plain_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        *messages,
+        {
+            "role": "system",
+            "content": "Answer in plain English. Do not output tool-call markup; use only the provided tools when needed.",
+        },
+    ]
 
 
 AI_COOLDOWN_NAME = "AI_API_KEY"
@@ -371,12 +406,22 @@ def chat_with_tools(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    return _run_with_fallback(body, _parse_chat_completion)
+    result = _run_with_fallback(body, _parse_sanitized_completion)
+    if result and not result.get("content") and not result.get("tool_calls"):
+        body["messages"] = _retry_plain_messages(messages)
+        result = _run_with_fallback(body, _parse_sanitized_completion)
+    return result
 
 
 def chat(messages: list[dict[str, str]], temperature: float = 0.3) -> str | None:
     body: dict[str, Any] = {"model": "", "messages": messages, "temperature": temperature}
-    return _run_with_fallback(body, _response_text)
+    try:
+        return _run_with_fallback(body, _response_text)
+    except RuntimeError as exc:
+        if "no readable assistant content" not in str(exc):
+            raise
+        body["messages"] = _retry_plain_messages(messages)
+        return _run_with_fallback(body, _response_text)
 
 
 def status() -> str:

@@ -13,6 +13,22 @@ def test_intent_classification():
     assert classify_intent("who are my local competitors?") == "competitors"
     assert classify_intent("show latest blouse trends") == "trends"
     assert classify_intent("what do you remember from past campaigns?") == "memory"
+    assert classify_intent(
+        "Yeah do it for me.",
+        history=[
+            {"role": "user", "content": "Find my competitors and compare their prices."},
+            {"role": "assistant", "content": "I found several competitors."},
+        ],
+    ) == "competitors"
+
+
+def test_tool_markup_is_sanitized():
+    from backend.ai_config import sanitize_tool_markup
+
+    leaked = '<|tool_call|>{"name":"google_search","arguments":{}}<|tool_call|>'
+    assert sanitize_tool_markup(leaked) == ""
+    assert sanitize_tool_markup("Before <tool_call>google_search()</tool_call> after") == "Before  after"
+    assert sanitize_tool_markup("call:google_search:{\"q\":\"cakes\"}") == ""
 
 
 def test_deterministic_fast_path_zero_llm_calls(monkeypatch):

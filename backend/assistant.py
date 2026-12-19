@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable
 
 from .ai_config import chat as _default_ai_chat
 from .ai_config import chat_with_tools as _default_ai_chat_with_tools
+from .ai_config import sanitize_tool_markup
 from .ai_config import get_config as get_ai_config
 from .analyzer import analyze_posts
 from .competitors import list_competitors
@@ -74,29 +75,40 @@ _ANALYTICS_TERMS = (
 )
 
 
-def classify_intent(message: str) -> str:
+def classify_intent(message: str, history: list[dict[str, Any]] | None = None) -> str:
     text = (message or "").strip().lower()
     if not text or _GREETING_RE.match(text):
-        return "general"
+        current = "general"
+    else:
+        scores = {
+            "competitors": sum(2 if " " in t else 1 for t in _COMPETITOR_TERMS if t in text),
+            "trends": sum(2 if " " in t else 1 for t in _TREND_TERMS if t in text),
+            "memory": sum(2 if " " in t else 1 for t in _MEMORY_TERMS if t in text),
+            "social_analytics": sum(2 if " " in t else 1 for t in _ANALYTICS_TERMS if t in text),
+        }
 
-    scores = {
-        "competitors": sum(2 if " " in t else 1 for t in _COMPETITOR_TERMS if t in text),
-        "trends": sum(2 if " " in t else 1 for t in _TREND_TERMS if t in text),
-        "memory": sum(2 if " " in t else 1 for t in _MEMORY_TERMS if t in text),
-        "social_analytics": sum(2 if " " in t else 1 for t in _ANALYTICS_TERMS if t in text),
-    }
+        # Competitor questions often include "latest" or "strategy"; keep them routed to competitors.
+        if scores["competitors"] > 0:
+            current = "competitors"
+        else:
+            best_intent = max(
+                ("social_analytics", "memory", "trends"),
+                key=lambda k: scores[k],
+            )
+            current = best_intent if scores[best_intent] > 0 else "general"
 
-    # Competitor questions often include "latest" or "strategy"; keep them routed to competitors.
-    if scores["competitors"] > 0:
-        return "competitors"
-
-    best_intent = max(
-        ("social_analytics", "memory", "trends"),
-        key=lambda k: scores[k],
-    )
-    if scores[best_intent] > 0:
-        return best_intent
-    return "general"
+    if current == "general" and history:
+        words = text.split()
+        affirmations = {"yes", "yeah", "yep", "sure", "okay", "ok", "please", "do it", "go ahead"}
+        short_follow_up = len(words) <= 6 or any(text == phrase or text.startswith(phrase + " ") for phrase in affirmations)
+        if short_follow_up:
+            for prior in reversed(history[-2:]):
+                prior_text = prior.get("content", "") if isinstance(prior, dict) else ""
+                if prior_text:
+                    inherited = classify_intent(prior_text)
+                    if inherited in {"competitors", "trends", "social_analytics", "memory"}:
+                        return inherited
+    return current
 
 
 def _extract_date_range(message: str) -> tuple[str | None, str | None, str]:
@@ -436,7 +448,7 @@ async def answer_async(
         timings["sql_ms"] += (time.perf_counter() - t_sql) * 1000
 
         t_intent = time.perf_counter()
-        intent = classify_intent(message)
+        intent = classify_intent(message, history)
         timings["intent_ms"] = (time.perf_counter() - t_intent) * 1000
         scope_label = product["name"] if product else profile["name"]
         await emit({"type": "progress", "stage": "intent", "request_id": request_id, "label": f"Intent: {intent.replace('_', ' ')}"})
@@ -757,6 +769,7 @@ async def answer_async(
             raise ValueError(str(exc)) from exc
 
         t_gen = time.perf_counter()
+        text = sanitize_tool_markup(text)
         if not text:
             if intent == "general":
                 text = f"Hi! I'm Cognexa for {scope_label}. Ask me about your social analytics, competitors, or market trends."
