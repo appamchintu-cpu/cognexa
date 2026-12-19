@@ -271,8 +271,10 @@ class _AIFallbackError(Exception):
 def _ai_endpoints() -> list[dict[str, str]]:
     """Ordered AI endpoints: base config, then AI_*_2 .. AI_*_5; cooling ones last.
 
-    BYOK request keys (X-AI-Api-Key) replace the server config entirely and
-    never fall back to a deployment's own key.
+    Each endpoint is (provider, base_url, model, api_key); numbered entries
+    inherit anything they omit from the base config. BYOK request keys
+    (X-AI-Api-Key) replace the server config entirely and never fall back to a
+    deployment's own key.
     """
     request_keys = api_keys._REQUEST_KEYS.get() or {}
     base = _resolve_server_config()
@@ -281,23 +283,26 @@ def _ai_endpoints() -> list[dict[str, str]]:
         model = (request_keys.get("AI_MODEL") or base["model"]).strip()
         if not (base_url and model):
             return []
-        return [{"base_url": base_url, "model": model, "api_key": request_keys["AI_API_KEY"]}]
+        return [{"provider": base["provider"], "base_url": base_url, "model": model, "api_key": request_keys["AI_API_KEY"]}]
 
     endpoints: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
 
-    def add(base_url: str, model: str, api_key: str) -> None:
+    def add(provider: str, base_url: str, model: str, api_key: str) -> None:
         api_key = (api_key or "").strip()
         base_url = (base_url or "").strip().rstrip("/") or base["base_url"].strip().rstrip("/")
         model = (model or "").strip() or base["model"].strip()
-        if not (api_key and base_url and model):
+        provider = (provider or "").strip() or base["provider"]
+        identity = (base_url, model, api_key)
+        if not (api_key and base_url and model) or identity in seen:
             return
-        endpoint = {"base_url": base_url, "model": model, "api_key": api_key}
-        if endpoint not in endpoints:
-            endpoints.append(endpoint)
+        seen.add(identity)
+        endpoints.append({"provider": provider, "base_url": base_url, "model": model, "api_key": api_key})
 
-    add(base["base_url"], base["model"], base["api_key"])
+    add(base["provider"], base["base_url"], base["model"], base["api_key"])
     for idx in range(2, 6):
         add(
+            os.getenv(f"AI_PROVIDER_{idx}", ""),
             os.getenv(f"AI_BASE_URL_{idx}", ""),
             os.getenv(f"AI_MODEL_{idx}", ""),
             os.getenv(f"AI_API_KEY_{idx}", ""),
@@ -327,7 +332,7 @@ def _post_chat(endpoint: dict[str, str], body: dict[str, Any], timeout: int = 45
         except Exception:
             pass
         message = f"AI provider HTTP {exc.code}: {detail or exc.reason}"
-        if exc.code in (401, 402, 403, 429):
+        if exc.code in (401, 402, 403, 429) or 500 <= exc.code < 600:
             api_keys.mark_key_failed(AI_COOLDOWN_NAME, endpoint["api_key"], exc.code)
             raise _AIFallbackError(message) from exc
         raise RuntimeError(message) from exc

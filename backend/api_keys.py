@@ -74,6 +74,9 @@ def ensure_table() -> None:
                 updated_at TEXT NOT NULL
             )
         """)
+        if not server_hindsight_key_allowed():
+            # Hindsight is strictly browser BYOK: purge any stale server-side rows.
+            db.execute("DELETE FROM api_credentials WHERE key_name LIKE 'HINDSIGHT_%'")
 
 
 def server_hindsight_key_allowed() -> bool:

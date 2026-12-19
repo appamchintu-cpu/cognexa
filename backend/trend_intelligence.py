@@ -707,6 +707,45 @@ tavily_trend_provider = TavilyTrendProvider()
 searchapi_provider = SearchApiProvider()
 
 
+def _trends_from_searchapi(topics: list[str], geo: str, range_days: int, geo_scope: str) -> dict[str, Any]:
+    """Normalize a SearchApi Google Trends payload into the SerpApi response shape."""
+    raw = searchapi_provider.fetch_trends(topics, geo, range_days)
+    timeline = [
+        {
+            "topic": str(pt.get("topic") or topics[0]).strip(),
+            "date": str(pt.get("date") or "").strip(),
+            "raw_date_label": str(pt.get("date") or "").strip(),
+            "value": float(pt["value"]),
+            "geography": geo_scope,
+            "source": "searchapi",
+        }
+        for pt in raw.get("timeline", [])
+        if pt.get("date") and isinstance(pt.get("value"), (int, float))
+    ]
+    related_queries = [
+        {
+            "topic": str(item.get("topic") or "").strip(),
+            "value": item.get("index_value"),
+            "extracted_value": item.get("index_value"),
+            "classification": "rising" if item.get("classification") == "rising" else "top",
+            "rank": idx,
+            "geography": geo_scope,
+            "source": "searchapi_related_queries",
+        }
+        for idx, item in enumerate(raw.get("related", []), start=1)
+        if str(item.get("topic") or "").strip()
+    ]
+    return {
+        "geography_scope": geo_scope,
+        "date_param": serpapi_provider.date_param(range_days),
+        "timeline": timeline,
+        "related_queries": related_queries,
+        "related_topics": [],
+        "regional_interest": [],
+        "partial_errors": [],
+    }
+
+
 def get_provider_statuses() -> list[dict[str, Any]]:
     return [
         serpapi_provider.status(),
@@ -891,27 +930,40 @@ async def get_single_topic_timeseries(
             "cached": True,
         }
     
-    # Not in DB - fetch from SerpApi (1 credit for TIMESERIES only)
-    if not _key_pool("SERPAPI_API_KEY"):
-        raise RuntimeError("SerpApi not configured - cannot fetch new topic timeseries")
-    
+    # Not in DB - fetch from SerpApi, falling back to SearchApi when all SerpApi keys fail.
+    serpapi_keys = _key_pool("SERPAPI_API_KEY")
+    if not serpapi_keys and not searchapi_provider.status().get("available"):
+        raise RuntimeError("SerpApi/SearchApi not configured - cannot fetch new topic timeseries")
+
     try:
-        date_param = serpapi_provider.date_param(range_days)
-        result = await asyncio.to_thread(
-            lambda: _with_key_fallback(
-                "SERPAPI_API_KEY",
-                lambda key: serpapi_provider._call(
-                    serpapi_provider.build_params(topic, "TIMESERIES", geo, date_param, "en", key), key
-                ),
-            )
-        )
-        
+        source = "serpapi"
+        timeline: list[dict[str, Any]] | None = None
+        if serpapi_keys:
+            try:
+                date_param = serpapi_provider.date_param(range_days)
+                result = await asyncio.to_thread(
+                    lambda: _with_key_fallback(
+                        "SERPAPI_API_KEY",
+                        lambda key: serpapi_provider._call(
+                            serpapi_provider.build_params(topic, "TIMESERIES", geo, date_param, "en", key), key
+                        ),
+                    )
+                )
+                timeline = serpapi_provider.normalize_timeseries(result, topic, geo_scope)
+            except SearchProviderError:
+                if not searchapi_provider.status().get("available"):
+                    raise
+
+        if timeline is None:
+            source = "searchapi"
+            fallback = await asyncio.to_thread(_trends_from_searchapi, [topic], geo, range_days, geo_scope)
+            timeline = fallback["timeline"]
+
         # Normalize and store observations
-        timeline = serpapi_provider.normalize_timeseries(result, topic, geo_scope)
         obs_to_store = [
             {
                 "related_topic": pt["topic"],
-                "provider": "serpapi",
+                "provider": source,
                 "metric_type": "relative_interest_index",
                 "metric_value": pt["value"],
                 "metric_label": "Relative search interest index (0-100)",
@@ -1347,6 +1399,20 @@ async def run_trend_intelligence(
             return res
         except SearchProviderError as exc:
             provider_errors["serpapi"] = str(exc)
+            if searchapi_provider.status().get("available"):
+                try:
+                    topics_to_compare = [seed] + [t for t in subtopics if t.lower() != seed.lower()][:4]
+                    fallback = await asyncio.to_thread(
+                        _trends_from_searchapi,
+                        topics_to_compare,
+                        geo_ctx["geo"],
+                        range_days,
+                        geo_ctx["geography_scope"],
+                    )
+                    _cache_set(user_id, business_id, product_id, "serpapi", ck, fallback, CACHE_TTLS["serpapi"])
+                    return fallback
+                except SearchProviderError as fallback_exc:
+                    provider_errors["searchapi"] = str(fallback_exc)
             return {
                 "geography_scope": geo_ctx["geography_scope"],
                 "timeline": [],

@@ -16,7 +16,7 @@ def _completion(text: str) -> bytes:
 
 
 @pytest.fixture(autouse=True)
-def _env(monkeypatch, tmp_path):
+def _env(monkeypatch, tmp_path, mock_hindsight_cloud):
     monkeypatch.setenv("COGNEXA_DB", str(tmp_path / "ai.db"))
     monkeypatch.setenv("AI_BASE_URL", "https://primary.test/v1")
     monkeypatch.setenv("AI_MODEL", "primary-model")
@@ -25,8 +25,10 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setenv("AI_MODEL_2", "secondary-model")
     monkeypatch.setenv("AI_API_KEY_2", "sk-2")
     for idx in (3, 4, 5):
-        for name in ("AI_BASE_URL", "AI_MODEL", "AI_API_KEY"):
+        for name in ("AI_BASE_URL", "AI_MODEL", "AI_API_KEY", "AI_PROVIDER"):
             monkeypatch.delenv(f"{name}_{idx}", raising=False)
+    monkeypatch.delenv("AI_PROVIDER_2", raising=False)
+    monkeypatch.setenv("AI_PROVIDER", "OpenAI-compatible")
     monkeypatch.setattr(api_keys, "_KEY_COOLDOWNS", {})
 
 
@@ -149,3 +151,24 @@ def test_byok_request_key_never_falls_back_to_server_key(monkeypatch):
     finally:
         api_keys.reset_request_keys(token)
     assert calls == [("primary.test", "user-bad", "primary-model")]
+
+
+def test_5xx_rotates_to_second_model(monkeypatch):
+    calls = _install(
+        monkeypatch,
+        lambda host, key, model: _http_error(500, host) if host == "primary.test" else _completion("from backup"),
+    )
+    assert ai_config.chat([{"role": "user", "content": "hi"}]) == "from backup"
+    assert [(c[0], c[2]) for c in calls] == [
+        ("primary.test", "primary-model"),
+        ("secondary.test", "secondary-model"),
+    ]
+
+
+def test_numbered_provider_is_read_for_fallback(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER_2", "nvidia")
+    endpoints = ai_config._ai_endpoints()
+    assert [(ep["provider"], ep["model"]) for ep in endpoints] == [
+        ("OpenAI-compatible", "primary-model"),
+        ("nvidia", "secondary-model"),
+    ]

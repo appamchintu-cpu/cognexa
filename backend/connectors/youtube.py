@@ -73,36 +73,53 @@ def _parse_duration_to_seconds(duration: str) -> int:
     return int(h or 0) * 3600 + int(m or 0) * 60 + int(s or 0)
 
 
+async def _with_youtube_key(fn):
+    """Run fn(api_key) over the YOUTUBE_API_KEY pool, rotating away dead keys."""
+    keys = api_keys.get_credential_pool("YOUTUBE_API_KEY")
+    if not keys:
+        raise RuntimeError("YOUTUBE_API_KEY not configured")
+    last_err: Exception | None = None
+    for key in keys:
+        try:
+            return await fn(key)
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if code in (401, 402, 403, 429) or 500 <= code < 600:
+                api_keys.mark_key_failed("YOUTUBE_API_KEY", key, code)
+                last_err = exc
+                continue
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            api_keys.mark_key_failed("YOUTUBE_API_KEY", key)
+            last_err = exc
+    raise last_err or RuntimeError("All YOUTUBE_API_KEY keys failed")
+
+
 async def fetch_channel_data(handle_or_id: str) -> dict[str, Any]:
     """Fetch channel info from YouTube Data API v3 (1 quota unit)."""
-    api_key = _read_env("YOUTUBE_API_KEY")
-    if not api_key:
-        raise RuntimeError("YOUTUBE_API_KEY not configured")
-    
     handle = _extract_handle(handle_or_id)
-    
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # Try by handle first (@username)
-        url = "https://www.googleapis.com/youtube/v3/channels"
-        params = {
-            "part": "snippet,contentDetails,statistics",
-            "key": api_key,
-        }
-        
-        if handle.startswith("@"):
-            params["forHandle"] = handle[1:]  # API wants handle without @
-        elif handle.startswith("UC"):
-            params["id"] = handle
-        else:
-            params["forHandle"] = handle
-        
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        data = resp.json()
-        
+
+    async def attempt(api_key: str) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            url = "https://www.googleapis.com/youtube/v3/channels"
+            params = {
+                "part": "snippet,contentDetails,statistics",
+                "key": api_key,
+            }
+            if handle.startswith("@"):
+                params["forHandle"] = handle[1:]  # API wants handle without @
+            elif handle.startswith("UC"):
+                params["id"] = handle
+            else:
+                params["forHandle"] = handle
+
+            resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+
         if not data.get("items"):
             raise ValueError(f"Channel not found: {handle}")
-        
+
         item = data["items"][0]
         return {
             "channel_id": item["id"],
@@ -113,49 +130,49 @@ async def fetch_channel_data(handle_or_id: str) -> dict[str, Any]:
             "title": item["snippet"]["title"],
         }
 
+    return await _with_youtube_key(attempt)
+
 
 async def fetch_recent_videos(uploads_playlist_id: str, max_results: int = 50) -> list[dict[str, Any]]:
     """Fetch recent videos from uploads playlist (1 quota unit for playlist + 1 for video stats)."""
-    api_key = _read_env("YOUTUBE_API_KEY")
-    if not api_key:
-        raise RuntimeError("YOUTUBE_API_KEY not configured")
-    
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # Get video IDs from playlist
-        url = "https://www.googleapis.com/youtube/v3/playlistItems"
-        params = {
-            "part": "snippet,contentDetails",
-            "playlistId": uploads_playlist_id,
-            "maxResults": min(max_results, 50),
-            "key": api_key,
-        }
-        
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        playlist_data = resp.json()
-        
-        video_ids = [item["contentDetails"]["videoId"] for item in playlist_data.get("items", [])]
-        
-        if not video_ids:
-            return []
-        
-        # Get video statistics
-        video_url = "https://www.googleapis.com/youtube/v3/videos"
-        video_params = {
-            "part": "snippet,contentDetails,statistics",
-            "id": ",".join(video_ids),
-            "key": api_key,
-        }
-        
-        video_resp = await client.get(video_url, params=video_params)
-        video_resp.raise_for_status()
-        video_data = video_resp.json()
-        
+
+    async def attempt(api_key: str) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            # Get video IDs from playlist
+            url = "https://www.googleapis.com/youtube/v3/playlistItems"
+            params = {
+                "part": "snippet,contentDetails",
+                "playlistId": uploads_playlist_id,
+                "maxResults": min(max_results, 50),
+                "key": api_key,
+            }
+
+            resp = await client.get(url, params=params)
+            resp.raise_for_status()
+            playlist_data = resp.json()
+
+            video_ids = [item["contentDetails"]["videoId"] for item in playlist_data.get("items", [])]
+
+            if not video_ids:
+                return []
+
+            # Get video statistics
+            video_url = "https://www.googleapis.com/youtube/v3/videos"
+            video_params = {
+                "part": "snippet,contentDetails,statistics",
+                "id": ",".join(video_ids),
+                "key": api_key,
+            }
+
+            video_resp = await client.get(video_url, params=video_params)
+            video_resp.raise_for_status()
+            video_data = video_resp.json()
+
         videos = []
         for item in video_data.get("items", []):
             duration_sec = _parse_duration_to_seconds(item["contentDetails"]["duration"])
             post_type = "short" if duration_sec <= 60 else "video"
-            
+
             videos.append({
                 "external_id": item["id"],
                 "title": item["snippet"]["title"],
@@ -167,8 +184,10 @@ async def fetch_recent_videos(uploads_playlist_id: str, max_results: int = 50) -
                 "post_type": post_type,
                 "duration_seconds": duration_sec,
             })
-        
+
         return videos
+
+    return await _with_youtube_key(attempt)
 
 
 def save_connection(business_id: int, product_id: int | None, channel_data: dict[str, Any]) -> None:
