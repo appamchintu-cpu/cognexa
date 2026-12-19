@@ -40,7 +40,7 @@ def _load_env_file() -> None:
 
 
 def _db_path() -> Path:
-    return Path(os.getenv("MARKETMIND_DB", Path(__file__).with_name("marketmind.db")))
+    return api_keys.db_path()
 
 
 class HindsightError(RuntimeError):
@@ -126,7 +126,18 @@ class Memory:
         # ContextVars do not cross the dedicated worker thread; request-scoped
         # clients therefore run directly and are never stored on the singleton.
         if api_keys.get_request_key("HINDSIGHT_API_KEY") or api_keys.get_request_key("HINDSIGHT_API_URL"):
-            return fn(self._get_client())
+            # Request-scoped clients are per-request; close them so their aiohttp
+            # sessions don't leak. Never stored on the singleton.
+            client = self._get_client()
+            try:
+                return fn(client)
+            finally:
+                close_fn = getattr(client, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
 
         def invoke() -> Any:
             client = self._get_client()
@@ -285,6 +296,12 @@ class Memory:
     def health_check(self, live: bool = True) -> dict[str, Any]:
         import time
 
+        url, key = self._request_config()
+        request_scoped = bool(
+            api_keys.get_request_key("HINDSIGHT_API_KEY")
+            or api_keys.get_request_key("HINDSIGHT_API_URL")
+        )
+
         if not live:
             try:
                 self.validate_config()
@@ -293,24 +310,27 @@ class Memory:
                     "mode": "cloud",
                     "configured": True,
                     "connected": True,
-                    "url": self.url,
+                    "url": url,
                 }
             except Exception as exc:
                 err = _classify_error(exc)
                 return {
                     "provider": "hindsight-cloud",
                     "mode": "cloud",
-                    "configured": bool(self.api_key),
+                    "configured": bool(key),
                     "connected": False,
-                    "url": self.url,
+                    "url": url,
                     "error_code": err.code,
                     "error": str(err),
                 }
 
         now = time.monotonic()
-        with self._state_lock:
-            if self._health_cache and (now - self._health_cache[0]) < 60.0:
-                return self._health_cache[1]
+        # A BYOK request must never read or seed the shared cache: otherwise one
+        # user's key/result answers health checks for every other user.
+        if not request_scoped:
+            with self._state_lock:
+                if self._health_cache and (now - self._health_cache[0]) < 60.0:
+                    return self._health_cache[1]
 
         try:
             self._call_sdk(lambda client: client.get_version())
@@ -319,19 +339,20 @@ class Memory:
                 "mode": "cloud",
                 "configured": True,
                 "connected": True,
-                "url": self.url,
+                "url": url,
             }
-            with self._state_lock:
-                self._health_cache = (now, payload)
+            if not request_scoped:
+                with self._state_lock:
+                    self._health_cache = (now, payload)
             return payload
         except Exception as exc:
             err = _classify_error(exc)
             return {
                 "provider": "hindsight-cloud",
                 "mode": "cloud",
-                "configured": bool(self.api_key),
+                "configured": bool(key),
                 "connected": False,
-                "url": self.url,
+                "url": url,
                 "error_code": err.code,
                 "error": str(err),
             }

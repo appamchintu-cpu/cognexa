@@ -8,13 +8,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import api_keys
 from .memory import memory
 
 _SCOPE_RE = re.compile(r"^business-(\d+)(?:-product-(\d+))?$")
 
 
 def _db_path() -> Path:
-    return Path(os.getenv("MARKETMIND_DB", Path(__file__).with_name("marketmind.db")))
+    return api_keys.db_path()
 
 
 def migrate_legacy_memories(dry_run: bool = False) -> dict[str, Any]:

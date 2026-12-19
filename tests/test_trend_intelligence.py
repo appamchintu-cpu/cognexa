@@ -208,6 +208,7 @@ def test_serpapi_request_and_response_normalization(monkeypatch) -> None:
 
 def test_serpapi_missing_key_and_date_geo_helpers(monkeypatch) -> None:
     monkeypatch.setattr(trend_intelligence, "_read_env", lambda name: "")
+    monkeypatch.setattr(trend_intelligence, "_key_pool", lambda name: [])
     provider = trend_intelligence.SerpApiGoogleTrendsProvider()
     status = provider.status()
     assert status["available"] is False

@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from . import api_keys
 from .memory import memory
 
 FIELDS = ("name", "category", "location", "audience", "products", "price_range", "goal", "brand_tone")
@@ -21,7 +22,7 @@ DEFAULT = {
 
 
 def path() -> Path:
-    return Path(os.getenv("MARKETMIND_DB", Path(__file__).with_name("marketmind.db")))
+    return api_keys.db_path()
 
 
 def connect() -> sqlite3.Connection:

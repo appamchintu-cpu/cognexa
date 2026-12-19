@@ -62,6 +62,29 @@ def _read_env(name: str) -> str:
     return ""
 
 
+def _key_pool(name: str) -> list[str]:
+    """Candidate server keys for one provider (rotation pool, cooldowns applied)."""
+    return api_keys.get_credential_pool(name)
+
+
+def _with_key_fallback(key_name: str, fn: Any) -> Any:
+    """Call fn(key) across the provider's key pool, rotating past rejected/quota-hit keys."""
+    keys = _key_pool(key_name)
+    if not keys:
+        raise SearchProviderError(f"{key_name} is not configured", status_code=503, code="missing_credentials")
+    last_err: SearchProviderError | None = None
+    for key in keys:
+        try:
+            return fn(key)
+        except SearchProviderError as exc:
+            if exc.status_code in (401, 402, 403, 429, 502, 504):
+                api_keys.mark_key_failed(key_name, key, exc.status_code)
+                last_err = exc
+                continue
+            raise
+    raise last_err or SearchProviderError(f"All {key_name} keys failed", status_code=502, code="provider_error")
+
+
 def _redact(text: str, *secrets: str) -> str:
     out = text
     for sec in secrets:
@@ -207,7 +230,7 @@ class GoogleTrendsProvider(TrendProvider):
     name = "google_trends"
 
     def status(self) -> dict[str, Any]:
-        key = _read_env("GOOGLE_TRENDS_API_KEY")
+        key = _key_pool("GOOGLE_TRENDS_API_KEY")
         if not key:
             return {
                 "provider": self.name,
@@ -248,20 +271,25 @@ class YouTubeProvider(TrendProvider):
     name = "youtube"
 
     def status(self) -> dict[str, Any]:
-        key = _read_env("YOUTUBE_API_KEY")
+        keys = _key_pool("YOUTUBE_API_KEY")
         return {
             "provider": self.name,
             "label": "YouTube Data API v3",
-            "configured": bool(key),
-            "available": bool(key),
-            "status": "connected" if key else "not_configured",
-            "reason": "YouTube Data API v3 configured." if key else "YOUTUBE_API_KEY is not configured.",
+            "configured": bool(keys),
+            "available": bool(keys),
+            "status": "connected" if keys else "not_configured",
+            "reason": f"YouTube Data API v3 configured ({len(keys)} key(s))." if keys else "YOUTUBE_API_KEY is not configured.",
         }
 
     def search_videos(self, query: str, max_results: int = 8, order: str = "viewCount", published_after: str | None = None) -> list[dict[str, Any]]:
-        key = _read_env("YOUTUBE_API_KEY")
-        if not key:
-            raise SearchProviderError("YOUTUBE_API_KEY is not configured", status_code=503, code="missing_credentials")
+        return _with_key_fallback(
+            "YOUTUBE_API_KEY",
+            lambda key: self._search_videos_with_key(key, query, max_results, order, published_after),
+        )
+
+    def _search_videos_with_key(
+        self, key: str, query: str, max_results: int = 8, order: str = "viewCount", published_after: str | None = None
+    ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {
             "part": "snippet",
             "type": "video",
@@ -370,20 +398,23 @@ class SearchApiProvider(TrendProvider):
     name = "searchapi"
 
     def status(self) -> dict[str, Any]:
-        key = _read_env("SEARCHAPI_API_KEY")
+        keys = _key_pool("SEARCHAPI_API_KEY")
         return {
             "provider": self.name,
             "label": "SearchApi (Optional Google Trends)",
-            "configured": bool(key),
-            "available": bool(key),
-            "status": "connected" if key else "not_configured",
-            "reason": "SearchApi key configured (optional)." if key else "SEARCHAPI_API_KEY is not configured.",
+            "configured": bool(keys),
+            "available": bool(keys),
+            "status": "connected" if keys else "not_configured",
+            "reason": f"SearchApi configured ({len(keys)} key(s))." if keys else "SEARCHAPI_API_KEY is not configured.",
         }
 
     def fetch_trends(self, topics: list[str], geo: str, range_days: int) -> dict[str, Any]:
-        key = _read_env("SEARCHAPI_API_KEY")
-        if not key:
-            raise SearchProviderError("SEARCHAPI_API_KEY is not configured", status_code=503, code="missing_credentials")
+        return _with_key_fallback(
+            "SEARCHAPI_API_KEY",
+            lambda key: self._fetch_trends_with_key(key, topics, geo, range_days),
+        )
+
+    def _fetch_trends_with_key(self, key: str, topics: list[str], geo: str, range_days: int) -> dict[str, Any]:
         date_param = "today 1-m" if range_days <= 30 else ("today 3-m" if range_days <= 90 else "today 12-m")
         q = ",".join([t.strip() for t in topics[:4] if t.strip()])
         ts_params = {
@@ -436,14 +467,14 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
     endpoint = "https://serpapi.com/search"
 
     def status(self) -> dict[str, Any]:
-        key = _read_env("SERPAPI_API_KEY")
+        keys = _key_pool("SERPAPI_API_KEY")
         return {
             "provider": self.name,
             "label": "SerpApi (Google Trends)",
-            "configured": bool(key),
-            "available": bool(key),
-            "status": "connected" if key else "not_configured",
-            "reason": "SERPAPI_API_KEY configured for Google Trends." if key else "SERPAPI_API_KEY is not configured.",
+            "configured": bool(keys),
+            "available": bool(keys),
+            "status": "connected" if keys else "not_configured",
+            "reason": f"SerpApi configured for Google Trends ({len(keys)} key(s))." if keys else "SERPAPI_API_KEY is not configured.",
         }
 
     @staticmethod
@@ -621,9 +652,12 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
         return out
 
     def fetch_trends(self, topics: list[str], context: dict[str, Any], range_days: int) -> dict[str, Any]:
-        key = _read_env("SERPAPI_API_KEY")
-        if not key:
-            raise SearchProviderError("SERPAPI_API_KEY is not configured", status_code=503, code="missing_credentials")
+        return _with_key_fallback(
+            "SERPAPI_API_KEY",
+            lambda key: self._fetch_trends_with_key(key, topics, context, range_days),
+        )
+
+    def _fetch_trends_with_key(self, key: str, topics: list[str], context: dict[str, Any], range_days: int) -> dict[str, Any]:
         geo_ctx = self.resolve_geo_context(context)
         geo = geo_ctx["geo"]
         hl = geo_ctx["hl"]
@@ -858,14 +892,19 @@ async def get_single_topic_timeseries(
         }
     
     # Not in DB - fetch from SerpApi (1 credit for TIMESERIES only)
-    api_key = _read_env("SERPAPI_API_KEY")
-    if not api_key:
+    if not _key_pool("SERPAPI_API_KEY"):
         raise RuntimeError("SerpApi not configured - cannot fetch new topic timeseries")
     
     try:
         date_param = serpapi_provider.date_param(range_days)
-        params = serpapi_provider.build_params(topic, "TIMESERIES", geo, date_param, "en", api_key)
-        result = await asyncio.to_thread(serpapi_provider._call, params, api_key)
+        result = await asyncio.to_thread(
+            lambda: _with_key_fallback(
+                "SERPAPI_API_KEY",
+                lambda key: serpapi_provider._call(
+                    serpapi_provider.build_params(topic, "TIMESERIES", geo, date_param, "en", key), key
+                ),
+            )
+        )
         
         # Normalize and store observations
         timeline = serpapi_provider.normalize_timeseries(result, topic, geo_scope)

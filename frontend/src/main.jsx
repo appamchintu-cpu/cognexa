@@ -87,8 +87,7 @@ const byokHeaders = () => {
   const map = {
     ai_base_url: 'X-AI-Base-Url', ai_model: 'X-AI-Model', ai_api_key: 'X-AI-Api-Key',
     HINDSIGHT_API_URL: 'X-Hindsight-Url', HINDSIGHT_API_KEY: 'X-Hindsight-Key',
-    TAVILY_API_KEY: 'X-Tavily-Key', SERPAPI_API_KEY: 'X-SerpApi-Key',
-    YOUTUBE_API_KEY: 'X-YouTube-Key', SEARCHAPI_API_KEY: 'X-SearchApi-Key',
+    // Tavily/SerpApi/YouTube/SearchApi keys are server-managed: never sent from the browser.
   };
   return Object.fromEntries(Object.entries(map).filter(([key]) => keys[key]).map(([key, header]) => [header, keys[key]]));
 };
@@ -3058,102 +3057,83 @@ function AIConfig() {
 }
 
 function ApiConnectionsCard() {
-  const [credentials, setCredentials] = useState({});
-  const [providers, setProviders] = useState([]);
   const [form, setForm] = useState({});
-  const [state, setState] = useState({ loading: true, saved: false, error: '' });
-
-  const loadKeys = async () => {
-    try {
-      const data = await request('/settings/api-keys');
-      setCredentials(data.credentials);
-      setProviders(data.providers);
-      const formData = {};
-      Object.keys(data.credentials).forEach((key) => {
-        formData[key] = data.credentials[key].value;
-      });
-      setForm(formData);
-      setState({ loading: false, saved: false, error: '' });
-    } catch (error) {
-      setState({ loading: false, saved: false, error: error.message });
-    }
-  };
+  const [state, setState] = useState({ saved: false, error: '' });
 
   useEffect(() => {
-    loadKeys();
+    const stored = readByokKeys();
+    setForm({
+      HINDSIGHT_API_URL: stored.HINDSIGHT_API_URL || '',
+      HINDSIGHT_API_KEY: stored.HINDSIGHT_API_KEY || '',
+    });
   }, []);
 
-  const save = async (e) => {
+  const save = (e) => {
     e.preventDefault();
-    setState({ loading: true, saved: false, error: '' });
     try {
-      localStorage.setItem(KEY_STORAGE, JSON.stringify({ ...readByokKeys(), ...form }));
+      localStorage.setItem(
+        KEY_STORAGE,
+        JSON.stringify({
+          ...readByokKeys(),
+          HINDSIGHT_API_URL: form.HINDSIGHT_API_URL || '',
+          HINDSIGHT_API_KEY: form.HINDSIGHT_API_KEY || '',
+        }),
+      );
       window.dispatchEvent(new Event('marketmind-byok-updated'));
-      const data = await request('/settings/api-keys', { method: 'PUT', body: JSON.stringify(form) });
-      setCredentials(data.credentials);
-      setProviders(data.providers);
-      setState({ loading: false, saved: true, error: '' });
+      setState({ saved: true, error: '' });
       setTimeout(() => setState((s) => ({ ...s, saved: false })), 3000);
     } catch (error) {
-      setState({ loading: false, saved: false, error: error.message });
+      setState({ saved: false, error: error.message });
     }
   };
 
   const keyConfig = [
-    { key: 'HINDSIGHT_API_URL', label: 'Hindsight API URL', type: 'text', help: 'Long-term AI memory service' },
-    { key: 'HINDSIGHT_API_KEY', label: 'Hindsight API Key', type: 'password', help: 'Long-term AI memory service' },
-    { key: 'TAVILY_API_KEY', label: 'Tavily API Key', type: 'password', help: 'Web search & competitor research' },
-    { key: 'SERPAPI_API_KEY', label: 'SerpApi Key', type: 'password', help: 'Google Trends graphs & keywords' },
-    { key: 'YOUTUBE_API_KEY', label: 'YouTube API Key', type: 'password', help: 'Channel sync & trending videos' },
-    { key: 'SEARCHAPI_API_KEY', label: 'SearchApi Key (Optional)', type: 'password', help: 'Google Trends fallback' },
+    { key: 'HINDSIGHT_API_URL', label: 'Hindsight API URL', type: 'text', help: 'Long-term AI memory service (default https://api.hindsight.ai)' },
+    { key: 'HINDSIGHT_API_KEY', label: 'Hindsight API Key', type: 'password', help: 'Your own Hindsight Cloud key — stored only in this browser and sent with your requests' },
   ];
 
   return (
     <Card style={{ marginBottom: 18 }}>
       <div className="card-heading">
         <div>
-          <span className="kicker">External services</span>
-          <h3>API Credentials</h3>
+          <span className="kicker">Long-term memory</span>
+          <h3>Hindsight Cloud (bring your own key)</h3>
         </div>
         <Key size={18} color="#4A6FA5" />
       </div>
       <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
-        Configure external API keys for Trends, YouTube, and Memory services. Keys are stored securely on the backend.
+        Bring your own <a href="https://ui.hindsight.ai" target="_blank" rel="noopener noreferrer">Hindsight API key</a> for long-term AI memory. Your key stays in this browser and is sent only with your own requests. Search and Trends providers are managed by the server.
       </p>
-      {state.loading ? (
-        <p className="muted">Loading...</p>
-      ) : (
-        <form onSubmit={save}>
-          <div className="form-grid">
-            {keyConfig.map(({ key, label, type, help }) => (
-              <label key={key}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                  <span>{label}</span>
-                  {credentials[key]?.configured ? (
-                    <span className="pill" style={{ fontSize: 11 }}>Configured</span>
-                  ) : (
-                    <span className="pill muted" style={{ fontSize: 11 }}>Missing</span>
-                  )}
-                </div>
-                <input
-                  type={type}
-                  value={form[key] || ''}
-                  onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-                  placeholder={type === 'password' ? 'Leave masked value unchanged to keep it' : 'https://api.hindsight.ai'}
-                />
-                <small className="muted">{help}</small>
-              </label>
-            ))}
-          </div>
-          <div className="form-actions">
-            {state.saved && <span className="save-state">Saved</span>}
-            {state.error && <span className="error-text">{state.error}</span>}
-            <button className="primary" type="submit" disabled={state.loading}>
-              <Save size={16} /> {state.loading ? 'Saving…' : 'Save API Keys'}
-            </button>
-          </div>
-        </form>
-      )}
+      <form onSubmit={save}>
+        <div className="form-grid">
+          {keyConfig.map(({ key, label, type, help }) => (
+            <label key={key}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                <span>{label}</span>
+                {form[key] ? (
+                  <span className="pill" style={{ fontSize: 11 }}>Configured</span>
+                ) : (
+                  <span className="pill muted" style={{ fontSize: 11 }}>Missing</span>
+                )}
+              </div>
+              <input
+                type={type}
+                value={form[key] || ''}
+                onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+                placeholder={type === 'password' ? 'Paste your Hindsight key' : 'https://api.hindsight.ai'}
+              />
+              <small className="muted">{help}</small>
+            </label>
+          ))}
+        </div>
+        <div className="form-actions">
+          {state.saved && <span className="save-state">Saved</span>}
+          {state.error && <span className="error-text">{state.error}</span>}
+          <button className="primary" type="submit">
+            <Save size={16} /> Save key
+          </button>
+        </div>
+      </form>
     </Card>
   );
 }
@@ -3559,7 +3539,7 @@ function SettingsPage({ profile, setProfile, reset, product, products, activePro
       {/* Section 2: API Connections */}
       <div style={{ marginTop: 32, marginBottom: 16 }}>
         <h2>API Connections</h2>
-        <p className="muted">Configure AI provider and external service credentials.</p>
+        <p className="muted">Configure your AI provider and Hindsight memory key. Search & Trends keys are managed on the server.</p>
       </div>
 
       <AIConfig />

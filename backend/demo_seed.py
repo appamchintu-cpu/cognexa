@@ -20,7 +20,8 @@ POSTS = [
 
 def seed_demo() -> None:
     # Isolated test databases stay empty unless a test explicitly adds data.
-    if os.getenv("MARKETMIND_DB", "").startswith("/tmp/") or "/pytest" in os.getenv("MARKETMIND_DB", ""):
+    db_env = os.getenv("COGNEXA_DB", "") or os.getenv("MARKETMIND_DB", "")
+    if db_env.startswith("/tmp/") or "/pytest" in db_env:
         return
     with connect() as db:
         db.execute("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY AUTOINCREMENT, business_id INTEGER NOT NULL, post_type TEXT NOT NULL, topic TEXT NOT NULL, likes INTEGER NOT NULL, comments INTEGER NOT NULL, engagement INTEGER NOT NULL, date TEXT NOT NULL)")

@@ -56,10 +56,8 @@ async def request_credentials(request: Request, call_next):
         "X-AI-Api-Key": "AI_API_KEY",
         "X-Hindsight-Url": "HINDSIGHT_API_URL",
         "X-Hindsight-Key": "HINDSIGHT_API_KEY",
-        "X-Tavily-Key": "TAVILY_API_KEY",
-        "X-SerpApi-Key": "SERPAPI_API_KEY",
-        "X-YouTube-Key": "YOUTUBE_API_KEY",
-        "X-SearchApi-Key": "SEARCHAPI_API_KEY",
+        # Tavily/SerpApi/YouTube/SearchApi keys are server-managed: browsers
+        # never send them (any DevTools user would see and burn the quota).
     }
     token = api_keys.set_request_keys({key: request.headers.get(header, "").strip() for header, key in header_map.items()})
     try:
@@ -469,10 +467,16 @@ def trends_providers_route() -> dict[str, Any]:
 
 
 @app.post("/trends/timeseries")
-async def fetch_topic_timeseries(request: TrendTimeseriesRequest) -> dict[str, Any]:
+async def fetch_topic_timeseries(
+    request: TrendTimeseriesRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Lightweight 1-credit endpoint: fetch or return cached timeseries for a single topic."""
     from .trend_intelligence import get_single_topic_timeseries, serpapi_provider
     from .db import get_business
+
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
     
     profile = get_business(request.business_id)
     if not profile:
@@ -486,7 +490,7 @@ async def fetch_topic_timeseries(request: TrendTimeseriesRequest) -> dict[str, A
     
     try:
         result = await get_single_topic_timeseries(
-            user_id="default",
+            user_id=user_id,
             business_id=request.business_id,
             product_id=request.product_id,
             topic=request.topic,

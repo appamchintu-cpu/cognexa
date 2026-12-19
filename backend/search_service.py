@@ -116,26 +116,50 @@ class TavilySearchService(SearchProvider):
             self._client_key = ""
 
     def is_configured(self) -> bool:
-        return bool(_read_api_key())
+        return bool(api_keys.get_credential_pool("TAVILY_API_KEY"))
+
+    def _client_for(self, key: str) -> Any:
+        """Client for one key. Request-scoped BYOK keys never replace the shared client."""
+        if api_keys.get_request_key("TAVILY_API_KEY"):
+            return TavilyClient(api_key=key)
+        # An injected _client (tests) has no key recorded; keep using it as-is.
+        if self._client is not None and (self._client_key == key or not self._client_key):
+            return self._client
+        self._client_key = key
+        self._client = TavilyClient(api_key=key)
+        return self._client
 
     def _get_client(self) -> Any:
-        if self._client is not None and not api_keys.get_request_key("TAVILY_API_KEY"):
-            return self._client
-        key = _read_api_key()
-        if not key:
+        keys = api_keys.get_credential_pool("TAVILY_API_KEY")
+        if not keys:
             raise SearchProviderError(
                 "TAVILY_API_KEY is not configured in the backend environment.",
                 status_code=503,
                 code="search_not_configured",
             )
-        # Request-scoped BYOK clients never replace the shared default client.
-        if api_keys.get_request_key("TAVILY_API_KEY"):
-            return TavilyClient(api_key=key)
-        if self._client is not None and self._client_key == key:
-            return self._client
-        self._client_key = key
-        self._client = TavilyClient(api_key=key)
-        return self._client
+        return self._client_for(keys[0])
+
+    def _run_with_fallback(self, fn: Any) -> Any:
+        """Run fn(client) over the key pool, cooling down rejected/quota-hit keys."""
+        keys = api_keys.get_credential_pool("TAVILY_API_KEY")
+        if not keys:
+            raise SearchProviderError(
+                "TAVILY_API_KEY is not configured in the backend environment.",
+                status_code=503,
+                code="search_not_configured",
+            )
+        last_err: SearchProviderError | None = None
+        for key in keys:
+            try:
+                return fn(self._client_for(key))
+            except Exception as exc:
+                err = self._classify_error(exc)
+                if err.status_code in (401, 402, 403, 429, 502, 504):
+                    api_keys.mark_key_failed("TAVILY_API_KEY", key, err.status_code)
+                    last_err = err
+                    continue
+                raise err from exc
+        raise last_err or SearchProviderError("All Tavily API keys failed.", 502, "search_upstream_error")
 
     def _cache_get(self, cache_key: tuple[Any, ...]) -> dict[str, Any] | None:
         if api_keys.get_request_key("TAVILY_API_KEY"):
@@ -150,13 +174,17 @@ class TavilySearchService(SearchProvider):
         return {**payload, "cached": True}
 
     def _cache_set(self, cache_key: tuple[Any, ...], payload: dict[str, Any]) -> None:
+        # The cache is shared across callers, so a BYOK result must not seed it.
+        if api_keys.get_request_key("TAVILY_API_KEY"):
+            return
         self._cache[cache_key] = (time.monotonic(), payload)
 
     def _classify_error(self, exc: Exception) -> SearchProviderError:
         if isinstance(exc, SearchProviderError):
             return exc
-        secret = self._client_key or _read_api_key()
-        msg = _redact(str(exc) or exc.__class__.__name__, secret)
+        msg = str(exc) or exc.__class__.__name__
+        for secret in (self._client_key, _read_api_key(), *api_keys.get_credential_pool("TAVILY_API_KEY")):
+            msg = _redact(msg, secret)
         if isinstance(exc, MissingAPIKeyError):
             return SearchProviderError("TAVILY_API_KEY is not configured.", 503, "search_not_configured")
         if isinstance(exc, InvalidAPIKeyError):
@@ -201,7 +229,6 @@ class TavilySearchService(SearchProvider):
         if cached is not None:
             return cached
 
-        client = self._get_client()
         kwargs: dict[str, Any] = {
             "query": clean_query,
             "search_depth": depth,
@@ -216,7 +243,7 @@ class TavilySearchService(SearchProvider):
 
         try:
             logger.info("Tavily search topic=%s depth=%s max_results=%s", topic, depth, limit)
-            raw = client.search(**kwargs)
+            raw = self._run_with_fallback(lambda client: client.search(**kwargs))
         except Exception as exc:
             err = self._classify_error(exc)
             logger.warning("Tavily search error code=%s status=%s", err.code, err.status_code)
@@ -260,10 +287,11 @@ class TavilySearchService(SearchProvider):
         if cached is not None:
             return cached
 
-        client = self._get_client()
         try:
             logger.info("Tavily extract count=%s depth=%s", len(url_list), depth)
-            raw = client.extract(urls=url_list, extract_depth=depth, timeout=20.0)
+            raw = self._run_with_fallback(
+                lambda client: client.extract(urls=url_list, extract_depth=depth, timeout=20.0)
+            )
         except Exception as exc:
             err = self._classify_error(exc)
             logger.warning("Tavily extract error code=%s status=%s", err.code, err.status_code)
