@@ -3585,7 +3585,13 @@ function App() {
   const [error, setError] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [hasByok, setHasByok] = useState(Boolean(readByokKeys().ai_api_key));
+  const [hasHindsightKey, setHasHindsightKey] = useState(Boolean(readByokKeys().HINDSIGHT_API_KEY));
+
+  useEffect(() => {
+    const syncHindsightKey = () => setHasHindsightKey(Boolean(readByokKeys().HINDSIGHT_API_KEY));
+    window.addEventListener('marketmind-byok-updated', syncHindsightKey);
+    return () => window.removeEventListener('marketmind-byok-updated', syncHindsightKey);
+  }, []);
 
   const load = async (productId = activeProduct?.id) => {
     try {
@@ -3862,12 +3868,12 @@ function App() {
         </header>
 
         <div className="page">
-          {!hasByok && page !== 'settings' && (
+          {!hasHindsightKey && page !== 'settings' && (
             <Card style={{ marginBottom: 18, border: '1px solid #c7d2fe' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
                 <div>
-                  <h3 style={{ margin: 0 }}>Connect Your API Keys to Get Started</h3>
-                  <p className="muted" style={{ marginBottom: 0 }}>Add your own AI provider key in Settings. It stays in this browser.</p>
+                  <h3 style={{ margin: 0 }}>Connect Hindsight Cloud to Get Started</h3>
+                  <p className="muted" style={{ marginBottom: 0 }}>Add your Hindsight API key in Settings to enable personal memory. It stays in this browser.</p>
                 </div>
                 <button className="primary" onClick={() => selectPage('settings')}>Open API Connections</button>
               </div>
