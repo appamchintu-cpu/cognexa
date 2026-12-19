@@ -2970,7 +2970,7 @@ function AIConfig() {
           provider: data.provider,
           base_url: data.base_url,
           model: data.model,
-          api_key: data.api_key || '',
+          api_key: readByokKeys().ai_api_key || (data.api_key === '••••••••' ? '' : data.api_key || ''),
         })
       )
       .catch((error) => setState({ loading: false, saved: false, error: error.message }))
@@ -2985,7 +2985,7 @@ function AIConfig() {
         ...readByokKeys(),
         ai_base_url: form.base_url,
         ai_model: form.model,
-        ai_api_key: form.api_key,
+        ai_api_key: form.api_key === '••••••••' ? (readByokKeys().ai_api_key || '') : form.api_key,
       }));
       window.dispatchEvent(new Event('marketmind-byok-updated'));
       setState({ loading: false, saved: true, error: '' });
@@ -3004,7 +3004,7 @@ function AIConfig() {
         <Bot size={18} color="#635BFF" />
       </div>
       <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
-        Use any OpenAI-compatible provider. The API key stays on the Cognexa server and is never sent to React.
+        Use any OpenAI-compatible provider. Your key stays in this browser and is sent only with your own requests. Leave empty to use the server's default AI provider when one is configured.
       </p>
       <form onSubmit={save}>
         <div className="form-grid">

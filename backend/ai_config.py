@@ -19,14 +19,27 @@ def _ensure_table() -> None:
         db.execute("CREATE TABLE IF NOT EXISTS ai_config (id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '')")
 
 
-def get_config() -> dict[str, Any]:
+def _resolve_server_config() -> dict[str, str]:
+    """Server-wide AI config: env vars (deployment) override the SQLite row."""
+    config = {"provider": "OpenAI-compatible", "base_url": DEFAULT_BASE_URL, "model": "gpt-4o-mini", "api_key": ""}
     _ensure_table()
     with sqlite3.connect(path()) as db:
         row = db.execute("SELECT provider, base_url, model, api_key FROM ai_config WHERE id = 1").fetchone()
-    if not row:
-        return {"provider": "OpenAI-compatible", "base_url": DEFAULT_BASE_URL, "model": "gpt-4o-mini", "api_key": "", "configured": False}
-    provider, base_url, model, api_key = row
-    return {"provider": provider, "base_url": base_url, "model": model, "api_key": MASK if api_key else "", "configured": bool(api_key and model and base_url)}
+    if row:
+        config.update(dict(zip(("provider", "base_url", "model", "api_key"), row)))
+    for key, env_name in (("provider", "AI_PROVIDER"), ("base_url", "AI_BASE_URL"), ("model", "AI_MODEL"), ("api_key", "AI_API_KEY")):
+        value = os.getenv(env_name, "").strip()
+        if value:
+            config[key] = value if key != "provider" else value[:80]
+    return config
+
+
+def get_config() -> dict[str, Any]:
+    config = _resolve_server_config()
+    if config["api_key"]:
+        config["api_key"] = MASK
+    config["configured"] = bool(config["api_key"] and config["model"] and config["base_url"])
+    return config
 
 
 def save_config(data: dict[str, str]) -> dict[str, Any]:
@@ -44,11 +57,8 @@ def save_config(data: dict[str, str]) -> dict[str, Any]:
 
 
 def _raw_config() -> dict[str, str]:
-    request_keys = api_keys._REQUEST_KEYS.get()
-    _ensure_table()
-    with sqlite3.connect(path()) as db:
-        row = db.execute("SELECT provider, base_url, model, api_key FROM ai_config WHERE id = 1").fetchone()
-    config = dict(zip(("provider", "base_url", "model", "api_key"), row)) if row else {}
+    config = _resolve_server_config()
+    request_keys = api_keys._REQUEST_KEYS.get() or {}
     for config_key, request_key in (("base_url", "AI_BASE_URL"), ("model", "AI_MODEL"), ("api_key", "AI_API_KEY")):
         if request_keys.get(request_key):
             config[config_key] = request_keys[request_key]
