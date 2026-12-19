@@ -1,6 +1,7 @@
 """Shared pytest fixtures: mock Hindsight Cloud client so tests never hit live API or local fallback."""
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 import pytest
 
@@ -44,6 +45,11 @@ class FakeHindsightClient:
 @pytest.fixture(autouse=True)
 def mock_hindsight_cloud(monkeypatch):
     from backend.memory import memory
+
+    # Hermetic tests: a developer's real .env provider/AI keys must never leak in.
+    for name in list(os.environ):
+        if name.startswith(("TAVILY_API", "SERPAPI_API", "YOUTUBE_API", "SEARCHAPI_API", "GOOGLE_TRENDS_API", "AI_", "MANAGED_KEYS_EXPIRES_AT")):
+            monkeypatch.delenv(name, raising=False)
 
     fake = FakeHindsightClient()
     monkeypatch.setenv("HINDSIGHT_API_URL", "https://api.hindsight.ai")

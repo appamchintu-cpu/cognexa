@@ -157,6 +157,12 @@ def get_credential_pool(key_name: str) -> list[str]:
     return available or keys
 
 
+def is_key_cooling(key_name: str, key_value: str) -> bool:
+    """True while a key is inside its failure cooldown window."""
+    with _COOLDOWN_LOCK:
+        return _KEY_COOLDOWNS.get((key_name, key_value), 0.0) > time.monotonic()
+
+
 def mark_key_failed(key_name: str, key_value: str, status_code: int | None = None) -> None:
     """Cool a failing key down so the next call rotates straight to the fallback.
 

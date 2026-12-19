@@ -5,7 +5,7 @@ import os
 import sqlite3
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 from .db import path
 from . import api_keys
@@ -261,66 +261,117 @@ def _response_text(raw: str) -> str:
     raise ValueError("provider returned no readable assistant content")
 
 
+AI_COOLDOWN_NAME = "AI_API_KEY"
+
+
+class _AIFallbackError(Exception):
+    """Error that should rotate to the next configured AI endpoint."""
+
+
+def _ai_endpoints() -> list[dict[str, str]]:
+    """Ordered AI endpoints: base config, then AI_*_2 .. AI_*_5; cooling ones last.
+
+    BYOK request keys (X-AI-Api-Key) replace the server config entirely and
+    never fall back to a deployment's own key.
+    """
+    request_keys = api_keys._REQUEST_KEYS.get() or {}
+    base = _resolve_server_config()
+    if request_keys.get("AI_API_KEY"):
+        base_url = (request_keys.get("AI_BASE_URL") or base["base_url"]).strip().rstrip("/")
+        model = (request_keys.get("AI_MODEL") or base["model"]).strip()
+        if not (base_url and model):
+            return []
+        return [{"base_url": base_url, "model": model, "api_key": request_keys["AI_API_KEY"]}]
+
+    endpoints: list[dict[str, str]] = []
+
+    def add(base_url: str, model: str, api_key: str) -> None:
+        api_key = (api_key or "").strip()
+        base_url = (base_url or "").strip().rstrip("/") or base["base_url"].strip().rstrip("/")
+        model = (model or "").strip() or base["model"].strip()
+        if not (api_key and base_url and model):
+            return
+        endpoint = {"base_url": base_url, "model": model, "api_key": api_key}
+        if endpoint not in endpoints:
+            endpoints.append(endpoint)
+
+    add(base["base_url"], base["model"], base["api_key"])
+    for idx in range(2, 6):
+        add(
+            os.getenv(f"AI_BASE_URL_{idx}", ""),
+            os.getenv(f"AI_MODEL_{idx}", ""),
+            os.getenv(f"AI_API_KEY_{idx}", ""),
+        )
+    healthy = [ep for ep in endpoints if not api_keys.is_key_cooling(AI_COOLDOWN_NAME, ep["api_key"])]
+    return healthy or endpoints
+
+
+def _post_chat(endpoint: dict[str, str], body: dict[str, Any], timeout: int = 45) -> str:
+    payload = json.dumps(body).encode()
+    request = urllib.request.Request(
+        f"{endpoint['base_url']}/chat/completions",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {endpoint['api_key']}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read().decode()
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        message = f"AI provider HTTP {exc.code}: {detail or exc.reason}"
+        if exc.code in (401, 402, 403, 429):
+            api_keys.mark_key_failed(AI_COOLDOWN_NAME, endpoint["api_key"], exc.code)
+            raise _AIFallbackError(message) from exc
+        raise RuntimeError(message) from exc
+    except OSError as exc:  # URLError, socket timeout, connection resets
+        message = f"AI provider request failed: {exc}"
+        reason = getattr(exc, "reason", None)
+        if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc).lower():
+            api_keys.mark_key_failed(AI_COOLDOWN_NAME, endpoint["api_key"])
+            raise _AIFallbackError(message) from exc
+        raise RuntimeError(message) from exc
+
+
+def _run_with_fallback(body: dict[str, Any], parse: Callable[[str], Any]) -> Any:
+    endpoints = _ai_endpoints()
+    if not endpoints:
+        return None
+    last_error: Exception | None = None
+    for endpoint in endpoints:
+        body["model"] = endpoint["model"]
+        try:
+            return parse(_post_chat(endpoint, body))
+        except _AIFallbackError as exc:
+            last_error = exc
+            continue
+        except (KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"AI provider request failed: {exc}") from exc
+    raise RuntimeError(str(last_error))
+
+
 def chat_with_tools(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     temperature: float = 0.3,
 ) -> dict[str, Any] | None:
-    config = _raw_config()
-    if not config.get("api_key") or not config.get("model") or not config.get("base_url"):
-        return None
-    body: dict[str, Any] = {
-        "model": config["model"],
-        "messages": messages,
-        "temperature": temperature,
-    }
+    body: dict[str, Any] = {"model": "", "messages": messages, "temperature": temperature}
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    payload = json.dumps(body).encode()
-    request = urllib.request.Request(
-        f"{config['base_url']}/chat/completions",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {config['api_key']}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=45) as response:
-            raw = response.read().decode()
-        return _parse_chat_completion(raw)
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
-        raise RuntimeError(f"AI provider HTTP {exc.code}: {detail or exc.reason}") from exc
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, json.JSONDecodeError, OSError) as exc:
-        raise RuntimeError(f"AI provider request failed: {exc}") from exc
+    return _run_with_fallback(body, _parse_chat_completion)
 
 
 def chat(messages: list[dict[str, str]], temperature: float = 0.3) -> str | None:
-    config = _raw_config()
-    if not config.get("api_key") or not config.get("model") or not config.get("base_url"):
-        return None
-    payload = json.dumps({"model": config["model"], "messages": messages, "temperature": temperature}).encode()
-    request = urllib.request.Request(f"{config['base_url']}/chat/completions", data=payload, headers={"Content-Type": "application/json", "Authorization": f"Bearer {config['api_key']}"}, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=45) as response:
-            raw = response.read().decode()
-        return _response_text(raw)
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
-        raise RuntimeError(f"AI provider HTTP {exc.code}: {detail or exc.reason}") from exc
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, OSError) as exc:
-        raise RuntimeError(f"AI provider request failed: {exc}") from exc
+    body: dict[str, Any] = {"model": "", "messages": messages, "temperature": temperature}
+    return _run_with_fallback(body, _response_text)
 
 
 def status() -> str:
