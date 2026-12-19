@@ -9,6 +9,7 @@ from backend.posts import clear_posts, import_posts
 def test_intent_classification():
     assert classify_intent("hi") == "general"
     assert classify_intent("what is my best post?") == "social_analytics"
+    assert classify_intent("Hey check my past stats and tell me about it.") == "social_analytics"
     assert classify_intent("who are my local competitors?") == "competitors"
     assert classify_intent("show latest blouse trends") == "trends"
     assert classify_intent("what do you remember from past campaigns?") == "memory"

@@ -66,9 +66,11 @@ _MEMORY_TERMS = (
 )
 _ANALYTICS_TERMS = (
     "post", "posts", "likes", "comments", "shares", "reach", "impressions",
-    "engagement", "analytics", "format", "post type", "topic", "average", "avg",
-    "best", "worst", "performance", "performed", "how many", "count", "compare",
-    "last month", "this month", "last week", "this week",
+    "views", "engagement", "analytics", "stats", "statistics", "metrics", "data",
+    "csv", "numbers", "report", "insights", "results", "summary", "format",
+    "post type", "topic", "average", "avg", "best", "worst", "performance",
+    "performed", "how many", "count", "compare", "last month", "this month",
+    "last week", "this week", "past",
 )
 
 
@@ -493,6 +495,13 @@ async def answer_async(
 
                 all_posts_for_compare = list_posts(business_id, product_id)
             timings["sql_ms"] += (time.perf_counter() - t_sql) * 1000
+        elif intent == "general" and not _GREETING_RE.match((message or "").strip()):
+            # Casual analytics questions still need imported post context. Keep this
+            # lightweight and skip it for greetings, which should remain cheap.
+            t_sql = time.perf_counter()
+            sql_categories.append("social_analytics")
+            analysis = analyze_posts(business_id, product_id, include_ai=False)
+            timings["sql_ms"] += (time.perf_counter() - t_sql) * 1000
         elif intent == "competitors":
             await emit({"type": "progress", "stage": "context", "request_id": request_id, "label": "Loading competitor records..."})
             t_sql = time.perf_counter()
@@ -630,7 +639,7 @@ async def answer_async(
             f"Business: {json.dumps(compact_profile)}",
             f"Product: {json.dumps(compact_product) if isinstance(compact_product, dict) else compact_product}",
         ]
-        if intent == "social_analytics":
+        if analysis.get("post_count", 0) > 0:
             compact_analysis = {
                 "post_count": analysis.get("post_count"),
                 "average_engagement": analysis.get("average_engagement"),
