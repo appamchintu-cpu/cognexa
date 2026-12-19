@@ -948,20 +948,8 @@ function Trends({ product, searchQuery, onSearchChange }) {
   };
 
   const handleTopicClick = async (topicName) => {
-    // Update search input
-    onSearchChange?.(topicName);
-    
-    // Check if topic already in current time_series (fast path)
-    const topicSeriesNames = topicSeries.map(t => t.toLowerCase());
-    const targetIndex = topicSeriesNames.indexOf(topicName.toLowerCase());
-    
-    if (targetIndex >= 0) {
-      // Already have this topic - just jump to it
-      setActiveSeriesIndex(targetIndex);
-      return;
-    }
-    
-    // Not in series - fetch it (1 credit)
+    // Fetch only the selected series; preserve topics, keywords, and videos.
+
     setLoading(true);
     setError('');
     setRateLimited(false);
@@ -981,17 +969,10 @@ function Trends({ product, searchQuery, onSearchChange }) {
         setRateLimited(true);
       }
       
-      // Merge new time_series into existing intel
+      // Replace only the graph series; retain related topics, queries, and videos.
       if (response.time_series && response.time_series.length > 0) {
-        const merged = [...(intel?.time_series || []), ...response.time_series];
-        setIntel(prev => ({ ...prev, time_series: merged }));
-        
-        // Jump to the new topic (will be last in topicSeries after merge)
-        setTimeout(() => {
-          const newTopicSeries = [...new Set(merged.map(r => r.related_topic || r.topic))];
-          const newIndex = newTopicSeries.findIndex(t => t.toLowerCase() === topicName.toLowerCase());
-          if (newIndex >= 0) setActiveSeriesIndex(newIndex);
-        }, 100);
+        setIntel(prev => ({ ...prev, time_series: response.time_series }));
+        setActiveSeriesIndex(0);
       } else if (response.error) {
         // Backend returned an error (e.g. SerpApi 400/403/502)
         setError(`No data available: ${response.error}`);

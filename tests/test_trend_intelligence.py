@@ -9,6 +9,11 @@ from fastapi.testclient import TestClient
 from backend import db, main, memory, search_service, trend_intelligence
 
 
+def test_normalize_date_extracts_year_from_range_labels() -> None:
+    assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Aug 2–8, 2026"}) == "2026-08-02"
+    assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Dec 21–27, 2025"}) == "2025-12-21"
+
+
 def _setup_temp_db(monkeypatch, tmp_path: Path) -> Path:
     src = Path("backend/marketmind.db")
     dst = tmp_path / "marketmind_ti.db"

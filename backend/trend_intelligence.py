@@ -145,6 +145,11 @@ def ensure_tables() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_ti_obs_scope ON trend_intel_observations(user_id, business_id, product_id, seed_topic, granularity)"
         )
+        # Old provider responses stored human-readable labels, which sort
+        # alphabetically and corrupt the graph chronology.
+        conn.execute(
+            "DELETE FROM trend_intel_observations WHERE period_start NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+        )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS trend_intel_cache (
@@ -533,9 +538,18 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
         raw_date = str(pt.get("date") or "").strip()
         if re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
             return raw_date
+        # Google returns weekly labels such as "Aug 2–8, 2026". The year is
+        # attached to the range end, so parse the first month/day with that year.
+        match = re.match(r"^([A-Za-z]+)\s+(\d{1,2})(?:[–-].*)?,\s*(\d{4})$", raw_date)
+        if match:
+            for fmt in ("%b %d %Y", "%B %d %Y"):
+                try:
+                    return datetime.strptime(f"{match.group(1)} {match.group(2)} {match.group(3)}", fmt).strftime("%Y-%m-%d")
+                except ValueError:
+                    continue
         for fmt in ("%b %d, %Y", "%B %d, %Y"):
             try:
-                return datetime.strptime(raw_date.split("–")[0].split("-")[0].strip(), fmt).strftime("%Y-%m-%d")
+                return datetime.strptime(raw_date, fmt).strftime("%Y-%m-%d")
             except ValueError:
                 continue
         return raw_date
@@ -713,7 +727,7 @@ def _trends_from_searchapi(topics: list[str], geo: str, range_days: int, geo_sco
     timeline = [
         {
             "topic": str(pt.get("topic") or topics[0]).strip(),
-            "date": str(pt.get("date") or "").strip(),
+            "date": serpapi_provider._normalize_date(pt),
             "raw_date_label": str(pt.get("date") or "").strip(),
             "value": float(pt["value"]),
             "geography": geo_scope,
