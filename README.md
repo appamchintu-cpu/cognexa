@@ -2,8 +2,6 @@
 
 Cognexa is a local-first marketing intelligence workspace for small businesses. It combines business and product context, social-performance analytics, market research, AI recommendations, customer simulations, and scoped Hindsight Cloud memory in one React + FastAPI application.
 
-**Formerly known as MarketMind** — rebranded December 2026 with Midnight Sapphire theme.
-
 ---
 
 **🌐 Web Version:** Try Cognexa instantly online, no setup needed:  
@@ -22,7 +20,7 @@ Cognexa is a local-first marketing intelligence workspace for small businesses. 
 - Hindsight Cloud retain, recall, and reflect operations with per-user, business, and product memory banks.
 - Settings for product management, AI configuration, provider status monitoring, and business data.
 - CSV social-post import with validation and optional metrics such as shares, reach, and impressions.
-- **Midnight Sapphire UI theme**: Deep navy primary (`#14284B`), muted blue secondary (`#4A6FA5`), brass/gold accent (`#D4A24C`), light blue background (`#E1F5FE`).
+- **Midnight Sapphire UI theme**: Implemented in `frontend/src/styles.css` with deep navy primary (`#14284B`), muted blue secondary (`#4A6FA5`), brass/gold accent (`#D4A24C`), and light blue background (`#E1F5FE`).
 
 ## Quick start
 
