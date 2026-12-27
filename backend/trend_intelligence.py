@@ -1493,8 +1493,14 @@ async def run_trend_intelligence(
 
     tavily_res, youtube_res, serpapi_res = await asyncio.gather(_run_tavily(), _run_youtube(), _run_serpapi())
     geo_scope = serpapi_res.get("geography_scope") or serpapi_provider.resolve_geo_context(context)["geography_scope"]
+    
+    # Only surface partial_errors when data is actually missing; sub-call failures that still return data are logged but not blocking.
     if serpapi_res.get("partial_errors"):
-        provider_errors["serpapi_partial"] = "; ".join(serpapi_res["partial_errors"])
+        has_timeline = bool(serpapi_res.get("timeline"))
+        has_queries = bool(serpapi_res.get("related_queries"))
+        has_topics = bool(serpapi_res.get("related_topics"))
+        if not (has_timeline or has_queries or has_topics):
+            provider_errors["serpapi_partial"] = "; ".join(serpapi_res["partial_errors"])
 
     # Store only the requested API window; the graph should not be blank because a stale cache row won.
     # Historical rows remain available for explicit longer-range requests.
