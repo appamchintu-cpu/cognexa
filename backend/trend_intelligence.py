@@ -834,6 +834,18 @@ def _fallback_subtopics(seed_topic: str, context: dict[str, Any]) -> list[str]:
     return out[:6]
 
 
+def _normalize_seed_for_trends(raw_seed: str) -> str:
+    """Strip business-specific words to extract a trend-searchable category term."""
+    seed = raw_seed.strip()
+    # Remove common business suffixes that don't appear in Google Trends
+    for suffix in [" Works", " Studio", " Services", " Shop", " Store", " Company", " Co.", " Inc.", " LLC"]:
+        if seed.endswith(suffix):
+            seed = seed[:-len(suffix)].strip()
+    # Remove possessive forms
+    seed = re.sub(r"'s\s+", " ", seed)
+    return seed or raw_seed
+
+
 def discover_topics(
     user_id: str,
     business_id: int,
@@ -841,7 +853,8 @@ def discover_topics(
     seed_topic: str,
 ) -> dict[str, Any]:
     context = load_business_context(business_id, product_id)
-    seed = (seed_topic or "").strip() or context["product_name"] or context["business_category"] or "Embroidery"
+    raw_seed = (seed_topic or "").strip() or context["product_name"] or context["business_category"] or "Embroidery"
+    seed = _normalize_seed_for_trends(raw_seed)
     ck = _cache_key(user_id, business_id, product_id, "discovery", {"seed": seed.lower()})
     cached = _cache_get(ck)
     if cached:
