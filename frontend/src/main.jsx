@@ -130,6 +130,11 @@ async function request(path, options = {}) {
   } catch {
     return demoRequest(path, options);
   }
+  const contentType = response.headers.get('content-type') || '';
+  if (response.ok && response.status !== 204 && !contentType.includes('application/json')) {
+    // Vite SPA fallback returns index.html with 200 when the API proxy is missing.
+    return demoRequest(path, options);
+  }
   if (!response.ok) {
     const raw = await response.text();
     let message = raw || 'Request failed';
@@ -164,12 +169,12 @@ function CopyButton({ text }) {
   );
 }
 
-function Empty({ text, action, onClick }) {
+function Empty({ text, action, onClick, disabled = false }) {
   return (
     <div className="empty">
       <p>{text}</p>
       {action && (
-        <button className="primary" onClick={onClick}>
+        <button className="primary" onClick={onClick} disabled={disabled}>
           {action}
           <ChevronRight size={15} />
         </button>
@@ -911,17 +916,20 @@ function Trends({ product, searchQuery, onSearchChange }) {
   const [keywordLimit, setKeywordLimit] = useState(10);
   const [activeSeriesIndex, setActiveSeriesIndex] = useState(0);
   const [rateLimited, setRateLimited] = useState(false);
+  const [restoringLegacy, setRestoringLegacy] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState('');
 
   const loadTrends = async () => {
     setLoading(true);
     setError('');
     setRateLimited(false);
     try {
-      const rawSeed = searchQuery?.trim() || product?.name || profile?.category || '';
+      const rawSeed = searchQuery?.trim() || product?.name || '';
+      const seedTopic = normalizeTrendSeed(rawSeed);
       const payload = {
         business_id: 1,
         product_id: product?.id || null,
-        seed_topic: normalizeTrendSeed(rawSeed),
+        seed_topic: seedTopic,
         granularity,
         range_days: Number(range),
         include_research: true,
@@ -944,6 +952,31 @@ function Trends({ product, searchQuery, onSearchChange }) {
       setIntel(null);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const restoreLegacyHistory = async () => {
+    setRestoringLegacy(true);
+    setRestoreMessage('');
+    try {
+      const result = await request('/trends/restore-legacy', {
+        method: 'POST',
+        body: JSON.stringify({
+          business_id: 1,
+          product_id: product?.id || null,
+          seed_topic: normalizeTrendSeed(searchQuery?.trim() || product?.name || ''),
+        }),
+      });
+      if (result.observations_copied > 0) {
+        await loadTrends();
+        setRestoreMessage(`Restored ${result.observations_copied} saved observations for this product.`);
+      } else {
+        setRestoreMessage('No legacy chart history was found for this product, or it is already in this user scope.');
+      }
+    } catch (err) {
+      setRestoreMessage(err?.message || 'Could not restore saved chart history.');
+    } finally {
+      setRestoringLegacy(false);
     }
   };
 
@@ -1108,7 +1141,17 @@ function Trends({ product, searchQuery, onSearchChange }) {
               </ResponsiveContainer>
             </div>
           </>
-        ) : <Empty text="No verified SerpApi historical observations are available for this date range yet." />}
+        ) : (
+          <>
+            <Empty
+              text="No verified SerpApi historical observations are available for this date range yet."
+              action={restoringLegacy ? 'Restoring…' : 'Restore saved history'}
+              onClick={restoreLegacyHistory}
+              disabled={restoringLegacy}
+            />
+            {restoreMessage && <p className="muted" role="status">{restoreMessage}</p>}
+          </>
+        )}
       </Card>
 
       <div className="two-col" style={{ marginTop: 18 }}>

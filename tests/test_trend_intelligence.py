@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import shutil
 from pathlib import Path
 
@@ -12,6 +13,9 @@ from backend import db, main, memory, search_service, trend_intelligence
 def test_normalize_date_extracts_year_from_range_labels() -> None:
     assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Aug 2–8, 2026"}) == "2026-08-02"
     assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Dec 21–27, 2025"}) == "2025-12-21"
+    assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Dec 20 – 26, 2026"}) == "2026-12-20"
+    assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Nov 29 – Dec 5, 2026"}) == "2026-11-29"
+    assert trend_intelligence.SerpApiGoogleTrendsProvider._normalize_date({"date": "Dec 27, 2026 – Jan 2, 2027"}) == "2026-12-27"
 
 
 def _setup_temp_db(monkeypatch, tmp_path: Path) -> Path:
@@ -118,6 +122,11 @@ def test_topic_discovery_and_normalization_and_partial_failure(monkeypatch, tmp_
         "fetch_trends",
         lambda *args, **kwargs: (_ for _ in ()).throw(search_service.SearchProviderError("HTTP 429: Too Many Requests", status_code=429, code="quota_exhausted")),
     )
+    monkeypatch.setattr(
+        trend_intelligence.searchapi_provider,
+        "fetch_trends",
+        lambda *args, **kwargs: (_ for _ in ()).throw(search_service.SearchProviderError("HTTP 429: Too Many Requests", status_code=429, code="quota_exhausted")),
+    )
 
     # YouTube provider: mock _http_get_json to return search.list + videos.list
     def mock_http(url: str, **kw):
@@ -181,6 +190,47 @@ def test_historical_observations_dedupe_and_cache_isolation(monkeypatch, tmp_pat
     k_b_p1 = trend_intelligence._cache_key("bob", 1, 1, "tavily", {"seed": "embroidery"})
     k_a_p2 = trend_intelligence._cache_key("alice", 1, 2, "tavily", {"seed": "embroidery"})
     assert len({k_a_p1, k_b_p1, k_a_p2}) == 3
+
+
+def test_restore_legacy_observations_is_scoped_and_idempotent(monkeypatch, tmp_path: Path) -> None:
+    db_path = _setup_temp_db(monkeypatch, tmp_path)
+    trend_intelligence.ensure_tables()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM trend_intel_observations")
+    observations = [
+        {"related_topic": "Birthday Cakes", "provider": "serpapi", "metric_type": "relative_interest_index", "metric_value": 55.0, "period_start": "2026-12-01", "period_end": "2026-12-07"},
+        {"related_topic": "Birthday Cakes", "provider": "serpapi", "metric_type": "relative_interest_index", "metric_value": 72.0, "period_start": "2026-12-08", "period_end": "2026-12-14"},
+    ]
+    assert trend_intelligence._store_observations("default", 1, 1, "Birthday Cakes", observations, "weekly", "India") == 2
+
+    client = TestClient(main.app)
+    alice_headers = {"X-User-Id": "alice"}
+    restored = client.post(
+        "/trends/restore-legacy",
+        headers=alice_headers,
+        json={"business_id": 1, "product_id": 1, "seed_topic": "Birthday Cakes"},
+    )
+    assert restored.status_code == 200
+    assert restored.json()["observations_copied"] == 2
+    alice_history = client.get(
+        "/trends/history",
+        params={"business_id": 1, "product_id": 1, "seed_topic": "Birthday Cakes"},
+        headers=alice_headers,
+    )
+    bob_history = client.get(
+        "/trends/history",
+        params={"business_id": 1, "product_id": 1, "seed_topic": "Birthday Cakes"},
+        headers={"X-User-Id": "bob"},
+    )
+    assert len(alice_history.json()["items"]) == 2
+    assert bob_history.json()["items"] == []
+
+    repeated = client.post(
+        "/trends/restore-legacy",
+        headers=alice_headers,
+        json={"business_id": 1, "product_id": 1, "seed_topic": "Birthday Cakes"},
+    )
+    assert repeated.json()["observations_copied"] == 0
 
 
 def test_serpapi_request_and_response_normalization(monkeypatch) -> None:

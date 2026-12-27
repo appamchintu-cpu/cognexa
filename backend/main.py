@@ -32,6 +32,7 @@ from .trend_intelligence import (
     discover_topics,
     get_provider_statuses,
     list_historical_observations,
+    restore_legacy_observations,
     run_trend_intelligence,
 )
 from .memory import HindsightError, memory
@@ -455,9 +456,26 @@ class TrendTimeseriesRequest(BaseModel):
     granularity: str = "weekly"
 
 
+class TrendLegacyRestoreRequest(BaseModel):
+    business_id: int = 1
+    product_id: int | None = None
+    seed_topic: str
+
+
 @app.get("/trends/providers")
 def trends_providers_route() -> dict[str, Any]:
     return {"providers": get_provider_statuses()}
+
+
+@app.post("/trends/restore-legacy")
+def restore_legacy_trend_history_route(
+    request: TrendLegacyRestoreRequest,
+    x_user_id: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> dict[str, int]:
+    user_id = _resolve_user_scope(request.business_id, request.product_id, x_user_id, authorization)
+    copied = restore_legacy_observations(user_id, request.business_id, request.product_id, request.seed_topic)
+    return {"observations_copied": copied}
 
 
 @app.post("/trends/timeseries")

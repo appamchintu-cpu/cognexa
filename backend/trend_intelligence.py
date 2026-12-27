@@ -538,15 +538,22 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
         raw_date = str(pt.get("date") or "").strip()
         if re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
             return raw_date
-        # Google returns weekly labels such as "Aug 2–8, 2026". The year is
-        # attached to the range end, so parse the first month/day with that year.
-        match = re.match(r"^([A-Za-z]+)\s+(\d{1,2})(?:[–-].*)?,\s*(\d{4})$", raw_date)
+        # Google returns weekly labels such as "Aug 2–8, 2026", "Dec 20 – 26, 2026",
+        # "Nov 29 – Dec 5, 2026", and "Dec 27, 2026 – Jan 2, 2027". The year may sit
+        # on the range start or the range end; parse the first month/day with that year.
+        match = re.match(
+            r"^([A-Za-z]+)\s+(\d{1,2})(?:,\s*(\d{4}))?(?:\s*[–-].*?)?(?:,\s*(\d{4}))?$",
+            raw_date,
+        )
         if match:
-            for fmt in ("%b %d %Y", "%B %d %Y"):
-                try:
-                    return datetime.strptime(f"{match.group(1)} {match.group(2)} {match.group(3)}", fmt).strftime("%Y-%m-%d")
-                except ValueError:
-                    continue
+            month, day, start_year, end_year = match.groups()
+            year = start_year or end_year
+            if year:
+                for fmt in ("%b %d %Y", "%B %d %Y"):
+                    try:
+                        return datetime.strptime(f"{month} {day} {year}", fmt).strftime("%Y-%m-%d")
+                    except ValueError:
+                        continue
         for fmt in ("%b %d, %Y", "%B %d, %Y"):
             try:
                 return datetime.strptime(raw_date, fmt).strftime("%Y-%m-%d")
@@ -666,12 +673,6 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
         return out
 
     def fetch_trends(self, topics: list[str], context: dict[str, Any], range_days: int) -> dict[str, Any]:
-        return _with_key_fallback(
-            "SERPAPI_API_KEY",
-            lambda key: self._fetch_trends_with_key(key, topics, context, range_days),
-        )
-
-    def _fetch_trends_with_key(self, key: str, topics: list[str], context: dict[str, Any], range_days: int) -> dict[str, Any]:
         geo_ctx = self.resolve_geo_context(context)
         geo = geo_ctx["geo"]
         hl = geo_ctx["hl"]
@@ -684,8 +685,19 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
         seed = clean_topics[0] if clean_topics else "Embroidery"
         q_multi = ",".join(clean_topics)
 
-        ts_raw = self._call(self.build_params(q_multi, "TIMESERIES", geo, d_param, hl, key), key)
+        ts_raw = _with_key_fallback(
+            "SERPAPI_API_KEY",
+            lambda key: self._call(self.build_params(q_multi, "TIMESERIES", geo, d_param, hl, key), key),
+        )
         timeline = self.normalize_timeseries(ts_raw, seed, geo_scope)
+
+        # Multi-topic comparison often returns an empty timeline; retry the seed alone.
+        if not timeline and len(clean_topics) > 1:
+            ts_single = _with_key_fallback(
+                "SERPAPI_API_KEY",
+                lambda key: self._call(self.build_params(seed, "TIMESERIES", geo, d_param, hl, key), key),
+            )
+            timeline = self.normalize_timeseries(ts_single, seed, geo_scope)
 
         related_queries: list[dict[str, Any]] = []
         related_topics: list[dict[str, Any]] = []
@@ -698,7 +710,11 @@ class SerpApiGoogleTrendsProvider(TrendProvider):
             ("GEO_MAP_0", lambda r: regional_interest.extend(self.normalize_geo_map(r, geo_scope))),
         ):
             try:
-                sub_raw = self._call(self.build_params(seed, dt, geo, d_param, hl, key), key)
+                # Rotate keys per sub-call. A 429 here used to be swallowed and never hit fallback.
+                sub_raw = _with_key_fallback(
+                    "SERPAPI_API_KEY",
+                    lambda key, _dt=dt: self._call(self.build_params(seed, _dt, geo, d_param, hl, key), key),
+                )
                 handler(sub_raw)
             except SearchProviderError as exc:
                 sub_errors.append(f"{dt}: {exc}")
@@ -1106,6 +1122,46 @@ def _aggregate_series(
     return aggregated
 
 
+def restore_legacy_observations(
+    user_id: str,
+    business_id: int,
+    product_id: int | None,
+    seed_topic: str,
+) -> int:
+    """Copy one legacy chart series into an explicitly selected user scope."""
+    if not user_id or user_id == "default" or not seed_topic.strip():
+        return 0
+
+    ensure_tables()
+    product_clause = "product_id IS NULL" if product_id is None else "product_id = ?"
+    product_params = () if product_id is None else (product_id,)
+    with sqlite3.connect(db_path(), timeout=10) as conn:
+        conn.row_factory = sqlite3.Row
+        existing = conn.execute(
+            f"SELECT 1 FROM trend_intel_observations WHERE user_id = ? AND business_id = ? AND {product_clause} AND seed_topic = ? LIMIT 1",
+            (user_id, business_id, *product_params, seed_topic),
+        ).fetchone()
+        if existing:
+            return 0
+
+        copied = conn.execute(
+            f"""
+            INSERT OR IGNORE INTO trend_intel_observations (
+                user_id, business_id, product_id, seed_topic, related_topic, provider,
+                metric_type, metric_value, metric_label, geography, period_start,
+                period_end, granularity, retrieved_at, metadata_json
+            )
+            SELECT ?, business_id, product_id, seed_topic, related_topic, provider,
+                   metric_type, metric_value, metric_label, geography, period_start,
+                   period_end, granularity, retrieved_at, metadata_json
+            FROM trend_intel_observations
+            WHERE user_id = 'default' AND business_id = ? AND {product_clause} AND seed_topic = ?
+            """,
+            (user_id, business_id, *product_params, seed_topic),
+        )
+        return copied.rowcount
+
+
 def list_historical_observations(
     user_id: str,
     business_id: int,
@@ -1386,55 +1442,54 @@ async def run_trend_intelligence(
             return {"most_viewed": [], "recent_relevant": [], "gaining_attention": []}
 
     async def _run_serpapi() -> dict[str, Any]:
-        if not statuses["serpapi"]["available"]:
-            return {
-                "geography_scope": serpapi_provider.resolve_geo_context(context)["geography_scope"],
-                "timeline": [],
-                "related_queries": [],
-                "related_topics": [],
-                "regional_interest": [],
-                "partial_errors": [],
-            }
         geo_ctx = serpapi_provider.resolve_geo_context(context)
+        topics_to_compare = [seed] + [t for t in subtopics if t.lower() != seed.lower()][:4]
         ck = _cache_key(
             user_id,
             business_id,
             product_id,
             "serpapi",
-            {"topics": [seed] + [t for t in subtopics if t.lower() != seed.lower()][:4], "days": range_days, "geo": geo_ctx["geo"]},
+            {"topics": topics_to_compare, "days": range_days, "geo": geo_ctx["geo"]},
         )
         cached = _cache_get(ck)
         if cached:
             return cached
-        try:
-            topics_to_compare = [seed] + [t for t in subtopics if t.lower() != seed.lower()][:4]
-            res = await asyncio.to_thread(serpapi_provider.fetch_trends, topics_to_compare, context, range_days)
-            _cache_set(user_id, business_id, product_id, "serpapi", ck, res, CACHE_TTLS["serpapi"])
-            return res
-        except SearchProviderError as exc:
-            provider_errors["serpapi"] = str(exc)
-            if searchapi_provider.status().get("available"):
-                try:
-                    topics_to_compare = [seed] + [t for t in subtopics if t.lower() != seed.lower()][:4]
-                    fallback = await asyncio.to_thread(
-                        _trends_from_searchapi,
-                        topics_to_compare,
-                        geo_ctx["geo"],
-                        range_days,
-                        geo_ctx["geography_scope"],
-                    )
-                    _cache_set(user_id, business_id, product_id, "serpapi", ck, fallback, CACHE_TTLS["serpapi"])
-                    return fallback
-                except SearchProviderError as fallback_exc:
-                    provider_errors["searchapi"] = str(fallback_exc)
-            return {
-                "geography_scope": geo_ctx["geography_scope"],
-                "timeline": [],
-                "related_queries": [],
-                "related_topics": [],
-                "regional_interest": [],
-                "partial_errors": [],
-            }
+
+        if statuses["serpapi"]["available"]:
+            try:
+                res = await asyncio.to_thread(serpapi_provider.fetch_trends, topics_to_compare, context, range_days)
+                _cache_set(user_id, business_id, product_id, "serpapi", ck, res, CACHE_TTLS["serpapi"])
+                return res
+            except SearchProviderError as exc:
+                provider_errors["serpapi"] = str(exc)
+
+        # SearchApi still runs when SerpApi is unconfigured, not only after a SerpApi error.
+        if searchapi_provider.status().get("available"):
+            try:
+                fallback = await asyncio.to_thread(
+                    _trends_from_searchapi,
+                    topics_to_compare,
+                    geo_ctx["geo"],
+                    range_days,
+                    geo_ctx["geography_scope"],
+                )
+                _cache_set(user_id, business_id, product_id, "serpapi", ck, fallback, CACHE_TTLS["serpapi"])
+                return fallback
+            except SearchProviderError as fallback_exc:
+                provider_errors["searchapi"] = str(fallback_exc)
+
+        stale = _cache_get(ck, ignore_expiry=True)
+        if stale:
+            return stale
+
+        return {
+            "geography_scope": geo_ctx["geography_scope"],
+            "timeline": [],
+            "related_queries": [],
+            "related_topics": [],
+            "regional_interest": [],
+            "partial_errors": [],
+        }
 
     tavily_res, youtube_res, serpapi_res = await asyncio.gather(_run_tavily(), _run_youtube(), _run_serpapi())
     geo_scope = serpapi_res.get("geography_scope") or serpapi_provider.resolve_geo_context(context)["geography_scope"]
